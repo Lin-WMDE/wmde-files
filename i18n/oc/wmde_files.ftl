@@ -45,5 +45,5 @@ status-selected = { $selected } seleccionat(s)
 status-disk = { $total } | { $used } utilizat | { $free } liure
 open-file = Dobrir lo fichièr
 open-folder = Dobrir lo dossièr
-edit = Edicion
+edit = Modificar
 select-all = O seleccionar tot

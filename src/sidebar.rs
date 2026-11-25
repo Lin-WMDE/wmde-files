@@ -22,7 +22,7 @@ use crate::mouse_area::MouseArea;
 /// bearing: the lookup sorts scalable directories ahead of every fixed-size one BEFORE it
 /// compares sizes (cosmic-freedesktop-icons, `closest_match_size`), so it decides between
 /// Qogir's two drawing styles. `scalable/` is the full-colour art; `16/` is a mono outline in
-/// the theme's ink. Without this the folders (which come through `tab::folder_icon`, where the
+/// the theme's ink. Without this the folders (which come through `item::folder_icon`, where the
 /// flag is already set) came out blue while Trash, Filesystem and the rest came out as grey
 /// outlines in the same list.
 pub fn named(name: &'static str) -> widget::icon::Handle {

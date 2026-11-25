@@ -112,6 +112,13 @@ context-action-confirm-warning =
     }.
 selected-items = The { $items } selected items
 rename-confirm = Rename
+history = History...
+show-details = Show details...
+sidebar-label = Sidebar label
+search-application = Search by app name
+change-sidebar-label = Change sidebar label
+password = Password
+skip = Skip
 
 # WMDE additions (Win11-style chrome)
 search = Search
