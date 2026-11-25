@@ -221,8 +221,8 @@ pause = Призупинити
 resume = Продовжити
 create-archive = Створити архів
 extract-password-required = Потрібен пароль
-extract-to = Видобути до...
-extract-to-title = Видобути до теки
+extract-to = Розпакувати до...
+extract-to-title = Розпакувати до теки
 mount-error = Доступ до диска відсутній
 create = Створити
 open-item-location = Відкрити розташування елемента
@@ -304,12 +304,12 @@ deleted =
        *[other] елементи
     } з { trash }
 extracting =
-    Видобування { $items } { $items ->
+    Розпакування { $items } { $items ->
         [one] елемента
        *[other] елементів
     } з «{ $from }» до «{ $to }» ({ $progress })...
 extracted =
-    Видобуто { $items } { $items ->
+    Розпаковано { $items } { $items ->
         [one] елемент
         [few] елементи
        *[other] елементів
@@ -334,7 +334,7 @@ type-to-search-enter-path = Вводить шлях до каталогу або
 compress = Стиснути...
 delete-permanently = Остаточно видалити
 eject = Безпечно вилучити
-extract-here = Видобути
+extract-here = Розпакувати
 sort-by-trashed = Упорядкувати за часом видалення
 remove-from-recents = Вилучити з нещодавніх
 change-wallpaper = Змінити зображення тла...
