@@ -223,7 +223,7 @@ pub fn context_menu(
                 children.push(menu_item(fl!("copy-to"), Action::CopyTo));
 
                 children.push(menu::Item::Divider);
-                let supported_archive_types = crate::archive::SUPPORTED_ARCHIVE_TYPES;
+                let supported_archive_types = crate::archiver::MIME_TYPES;
                 selected_types.retain(|t| supported_archive_types.iter().copied().all(|m| *t != m));
                 if selected_types.is_empty() {
                     children.push(menu_item(fl!("extract-here"), Action::ExtractHere));

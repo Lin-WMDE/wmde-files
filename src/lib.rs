@@ -14,7 +14,7 @@ use crate::config::{Config, State};
 use crate::location::Location;
 
 pub mod app;
-mod archive;
+mod archiver;
 #[cfg(feature = "automount")]
 mod automount_notify;
 pub mod channel;

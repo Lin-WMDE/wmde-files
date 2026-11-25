@@ -45,11 +45,7 @@ walkdir = "2.5.0"
 wayland-client = { version = "0.31.15", optional = true }
 xdg = { version = "3.0", optional = true }
 xdg-mime = { git = "https://github.com/ebassi/xdg-mime-rs" }
-# Compression
-bzip2 = { version = "0.6", optional = true }           #TODO: replace with pure Rust crate
-flate2 = "1.1"
-tar = "0.4.46"
-lzma-rust2 = { version = "0.25", optional = true }
+# WMDE: no compression crates. Archives are wmde-archiver's; Files only starts it.
 ordermap = { version = "1.2.2", features = ["serde"] }
 # Internationalization
 i18n-embed = { version = "0.16", features = [
@@ -104,22 +100,6 @@ features = [
     "surface-message",
 ]
 
-# Default features - time + jiff
-[dependencies.zip]
-version = "9"
-default-features = false
-features = [
-    "aes-crypto",
-    "bzip2",
-    "deflate",
-    "deflate64",
-    "jiff-02",
-    "lzma",
-    "ppmd",
-    "xz",
-    "zstd",
-]
-
 [[example]]
 name = "gio-list"
 required-features = ["gvfs"]
@@ -134,11 +114,9 @@ required-features = ["gvfs"]
 
 [features]
 default = [
-    "bzip2",
     "dbus-config",
     "desktop",
     "gvfs",
-    "lzma-rust2",
     "notify",
     "unity",
     "wayland",

@@ -74,8 +74,8 @@ use crate::mounter::{
     MOUNTERS, MounterAuth, MounterItem, MounterItems, MounterKey, MounterMessage,
 };
 use crate::operation::{
-    Controller, Counts, Operation, OperationError, OperationErrorType, OperationSelection,
-    ReplaceResult, copy_unique_path,
+    Controller, Counts, Operation, OperationError, OperationSelection, ReplaceResult,
+    copy_unique_path,
 };
 use crate::sidebar;
 use crate::spawn_detached::spawn_detached;
@@ -394,7 +394,6 @@ pub enum Message {
     DialogUpdateComplete(DialogPage),
     ExtractHere(Option<Entity>),
     ExtractTo(Option<Entity>),
-    ExtractToResult(DialogResult),
     #[cfg(all(feature = "wayland", feature = "desktop-applet"))]
     Focused(window::Id),
     Key(window::Id, Modifiers, Key, Physical, Option<SmolStr>),
@@ -549,48 +548,11 @@ pub enum ContextPage {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub enum ArchiveType {
-    Tgz,
-    #[default]
-    Zip,
-}
-
-impl ArchiveType {
-    pub const fn all() -> &'static [Self] {
-        &[Self::Tgz, Self::Zip]
-    }
-
-    pub const fn extension(&self) -> &str {
-        match self {
-            Self::Tgz => ".tgz",
-            Self::Zip => ".zip",
-        }
-    }
-}
-
-impl AsRef<str> for ArchiveType {
-    fn as_ref(&self) -> &str {
-        self.extension()
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum DialogPage {
-    Compress {
-        paths: Box<[PathBuf]>,
-        to: PathBuf,
-        name: String,
-        archive_type: ArchiveType,
-        password: Option<String>,
-    },
     EmptyTrash,
     FailedOperation(u64),
     FailedOperations(Vec<u64>),
-    ExtractPassword {
-        id: u64,
-        password: String,
-    },
     MountError {
         mounter_key: MounterKey,
         item: MounterItem,
@@ -877,24 +839,16 @@ impl App {
         // Associate all paths to its MIME type
         // This allows handling paths as groups if possible, such as launching a single video
         // player that is passed every path.
+        // WMDE: archives are not special here. They go to their application like any file,
+        // and by default that is wmde-archiver.
         let mut groups: FxHashMap<Mime, Vec<PathBuf>> = FxHashMap::default();
-        let mut all_archives = true;
-        let supported_archive_types = crate::archive::SUPPORTED_ARCHIVE_TYPES;
         for (mime, path) in paths.iter().map(|path| {
             (
                 mime_icon::mime_for_path(path, None, false),
                 path.as_ref().to_owned(),
             )
         }) {
-            if all_archives && !supported_archive_types.iter().copied().any(|t| mime == t) {
-                all_archives = false;
-            }
             groups.entry(mime).or_default().push(path);
-        }
-
-        if all_archives {
-            // Use extract to dialog if all selected paths are supported archives
-            return self.extract_to(paths);
         }
 
         'outer: for (mime, paths) in groups {
@@ -1125,15 +1079,6 @@ impl App {
         } else {
             Task::none()
         }
-    }
-
-    fn extract_to(&mut self, paths: &[impl AsRef<Path>]) -> Task<Message> {
-        self.destination_selection_dialog(
-            paths,
-            Message::ExtractToResult,
-            fl!("extract-to-title"),
-            fl!("extract-here"),
-        )
     }
 
     fn move_to(&mut self, paths: &[impl AsRef<Path>]) -> Task<Message> {
@@ -1497,15 +1442,7 @@ impl App {
             if let Some((op, controller)) = self.pending_operations.remove(&id) {
                 // Only show dialog if not cancelled
                 if !controller.is_cancelled() {
-                    match err.kind {
-                        OperationErrorType::Generic(_) => failed.push(id),
-                        OperationErrorType::PasswordRequired => {
-                            tasks.push(self.dialog_pages.push_back(DialogPage::ExtractPassword {
-                                id,
-                                password: String::new(),
-                            }));
-                        }
-                    }
+                    failed.push(id);
                 }
 
                 // Remove from progress
@@ -3824,25 +3761,9 @@ impl Application for App {
                 config_set!(app_theme, app_theme);
                 return self.update_config();
             }
+            // WMDE: packing and unpacking are wmde-archiver's; Files only starts it.
             Message::Compress(entity_opt) => {
-                let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
-                if let Some(current_path) = paths.first()
-                    && let Some(destination) = current_path.parent().zip(current_path.file_stem())
-                {
-                    let to = destination.0.to_path_buf();
-                    let name = destination.1.to_str().unwrap_or_default().to_string();
-                    let archive_type = ArchiveType::default();
-                    return self.push_dialog(
-                        DialogPage::Compress {
-                            paths,
-                            to,
-                            name,
-                            archive_type,
-                            password: None,
-                        },
-                        Some(self.dialog_text_input.clone()),
-                    );
-                }
+                crate::archiver::spawn("--compress", self.selected_paths(entity_opt));
             }
             Message::Config(config) => {
                 if config != self.config {
@@ -4025,23 +3946,6 @@ impl Application for App {
                 if let Some((dialog_page, task)) = self.dialog_pages.pop_front() {
                     let mut tasks = vec![task];
                     match dialog_page {
-                        DialogPage::Compress {
-                            paths,
-                            to,
-                            name,
-                            archive_type,
-                            password,
-                        } => {
-                            let extension = archive_type.extension();
-                            let name = format!("{name}{extension}");
-                            let to = to.join(name);
-                            tasks.push(self.operation(Operation::Compress {
-                                paths: paths.into_vec(),
-                                to,
-                                archive_type,
-                                password,
-                            }));
-                        }
                         DialogPage::EmptyTrash => {
                             tasks.push(self.operation(Operation::EmptyTrash));
                         }
@@ -4050,18 +3954,6 @@ impl Application for App {
                         }
                         DialogPage::FailedOperations(_ids) => {
                             log::warn!("TODO: retry operations");
-                        }
-                        DialogPage::ExtractPassword { id, password } => {
-                            let (operation, _, _err) = self.failed_operations.get(&id).unwrap();
-                            let new_op = match &operation {
-                                Operation::Extract { to, paths, .. } => Operation::Extract {
-                                    to: to.clone(),
-                                    paths: paths.clone(),
-                                    password: Some(password),
-                                },
-                                _ => unreachable!(),
-                            };
-                            tasks.push(self.operation(new_op));
                         }
                         DialogPage::MountError {
                             mounter_key,
@@ -4209,47 +4101,10 @@ impl Application for App {
                 ]);
             }
             Message::ExtractHere(entity_opt) => {
-                let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
-                if let Some(destination) = paths
-                    .first()
-                    .and_then(|first| first.parent())
-                    .map(Path::to_path_buf)
-                {
-                    return self.operation(Operation::Extract {
-                        paths,
-                        to: destination,
-                        password: None,
-                    });
-                }
+                crate::archiver::spawn("--extract-here", self.selected_paths(entity_opt));
             }
             Message::ExtractTo(entity_opt) => {
-                let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
-                return self.extract_to(&selected_paths);
-            }
-            Message::ExtractToResult(result) => {
-                match result {
-                    DialogResult::Cancel => {}
-                    DialogResult::Open(selected_paths) => {
-                        let mut archive_paths = None;
-                        if let Some(file_dialog) = &self.file_dialog_opt
-                            && let Some(window) = self.windows.remove(&file_dialog.window_id())
-                            && let WindowKind::FileDialog(paths) = window.kind
-                        {
-                            archive_paths = paths;
-                        }
-                        if let Some(archive_paths) = archive_paths
-                            && !selected_paths.is_empty()
-                        {
-                            self.file_dialog_opt = None;
-                            return self.operation(Operation::Extract {
-                                paths: archive_paths,
-                                to: selected_paths[0].clone(),
-                                password: None,
-                            });
-                        }
-                    }
-                }
-                self.file_dialog_opt = None;
+                crate::archiver::spawn("--extract-to", self.selected_paths(entity_opt));
             }
             Message::FileDialogMessage(dialog_message) => {
                 if let Some(dialog) = &mut self.file_dialog_opt {
@@ -6562,115 +6417,6 @@ impl Application for App {
         } = theme::spacing();
 
         let dialog = match dialog_page {
-            DialogPage::Compress {
-                paths,
-                to,
-                name,
-                archive_type,
-                password,
-            } => {
-                let mut dialog = widget::dialog().title(fl!("create-archive"));
-
-                let complete_maybe = if name.is_empty() {
-                    None
-                } else if name == "." || name == ".." {
-                    dialog = dialog.tertiary_action(widget::text::body(fl!(
-                        "name-invalid",
-                        filename = name.as_str()
-                    )));
-                    None
-                } else if name.contains('/') {
-                    dialog = dialog.tertiary_action(widget::text::body(fl!("name-no-slashes")));
-                    None
-                } else {
-                    let extension = archive_type.extension();
-                    let name = format!("{name}{extension}");
-                    let path = to.join(&name);
-                    if path.exists() {
-                        dialog =
-                            dialog.tertiary_action(widget::text::body(fl!("file-already-exists")));
-                        None
-                    } else {
-                        if name.starts_with('.') {
-                            dialog = dialog.tertiary_action(widget::text::body(fl!("name-hidden")));
-                        }
-                        Some(Message::DialogComplete)
-                    }
-                };
-
-                let archive_types = ArchiveType::all();
-                let selected = archive_types.iter().position(|&x| x == *archive_type);
-                dialog = dialog
-                    .primary_action(
-                        widget::button::suggested(fl!("create"))
-                            .on_press_maybe(complete_maybe.clone()),
-                    )
-                    .secondary_action(
-                        widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
-                    )
-                    .control(
-                        widget::column::with_children([
-                            widget::text::body(fl!("file-name")).into(),
-                            widget::row::with_children([
-                                widget::text_input("", name.as_str())
-                                    .id(self.dialog_text_input.clone())
-                                    .on_input(move |name| {
-                                        Message::DialogUpdate(DialogPage::Compress {
-                                            paths: paths.clone(),
-                                            to: to.clone(),
-                                            name,
-                                            archive_type: *archive_type,
-                                            password: password.clone(),
-                                        })
-                                    })
-                                    .on_submit_maybe(
-                                        complete_maybe.clone().map(|maybe| move |_| maybe.clone()),
-                                    )
-                                    .into(),
-                                Element::from(widget::dropdown(
-                                    archive_types,
-                                    selected,
-                                    move |index| index,
-                                ))
-                                .map(|index| {
-                                    Message::DialogUpdate(DialogPage::Compress {
-                                        paths: paths.clone(),
-                                        to: to.clone(),
-                                        name: name.clone(),
-                                        archive_type: archive_types[index],
-                                        password: password.clone(),
-                                    })
-                                }),
-                            ])
-                            .align_y(Alignment::Center)
-                            .spacing(space_xxs)
-                            .into(),
-                        ])
-                        .spacing(space_xxs),
-                    );
-
-                if *archive_type == ArchiveType::Zip {
-                    let password_unwrapped = password.clone().unwrap_or_default();
-                    dialog = dialog.control(widget::column::with_children([
-                        widget::text::body(fl!("password")).into(),
-                        widget::text_input("", password_unwrapped)
-                            .password()
-                            .on_input(move |password_unwrapped| {
-                                Message::DialogUpdate(DialogPage::Compress {
-                                    paths: paths.clone(),
-                                    to: to.clone(),
-                                    name: name.clone(),
-                                    archive_type: *archive_type,
-                                    password: Some(password_unwrapped),
-                                })
-                            })
-                            .on_submit_maybe(complete_maybe.map(|maybe| move |_| maybe.clone()))
-                            .into(),
-                    ]));
-                }
-
-                dialog
-            }
             DialogPage::EmptyTrash => widget::dialog()
                 .title(fl!("empty-trash-title"))
                 .body(fl!("empty-trash-warning"))
@@ -6717,25 +6463,6 @@ impl Application for App {
                         widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                     )
             }
-            DialogPage::ExtractPassword { id, password } => widget::dialog()
-                .title(fl!("extract-password-required"))
-                .icon(icon::from_name("dialog-error").size(64))
-                .control(
-                    widget::text_input("", password)
-                        .password()
-                        .on_input(move |password| {
-                            Message::DialogUpdate(DialogPage::ExtractPassword { id: *id, password })
-                        })
-                        .on_submit(|_| Message::DialogComplete)
-                        .id(self.dialog_text_input.clone()),
-                )
-                .primary_action(
-                    widget::button::suggested(fl!("extract-here"))
-                        .on_press(Message::DialogComplete),
-                )
-                .secondary_action(
-                    widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
-                ),
             DialogPage::MountError {
                 mounter_key: _,
                 item: _,

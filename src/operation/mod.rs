@@ -4,28 +4,24 @@ use cosmic::iced::futures::{self, SinkExt, StreamExt, stream};
 use std::borrow::Cow;
 use std::fmt::{self, Display, Formatter};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex as TokioMutex, mpsc};
 use walkdir::WalkDir;
-use zip::AesMode::Aes256;
 
-use crate::app::{ArchiveType, DialogPage, Message, REPLACE_BUTTON_ID};
+use crate::app::{DialogPage, Message, REPLACE_BUTTON_ID};
 use crate::config::IconSizes;
 use crate::item::item_from_path;
 use crate::spawn_detached::spawn_detached;
 use crate::trash::{Trash, TrashExt, TrashItem};
-use crate::{archive, fl};
+use crate::fl;
 
 pub use self::controller::{Controller, ControllerState, Counts};
 pub mod controller;
 
 pub use notifiers::*;
 mod notifiers;
-
-pub use self::reader::OpReader;
-pub mod reader;
 
 use self::recursive::{Context, Method};
 pub mod recursive;
@@ -70,16 +66,6 @@ async fn handle_replace(
         ))
         .await;
     rx.recv().await.unwrap_or(ReplaceResult::Cancel)
-}
-
-fn get_directory_name(file_name: &str) -> &str {
-    // TODO: Chain with COMPOUND_EXTENSIONS once more formats are supported
-    for ext in crate::archive::SUPPORTED_EXTENSIONS {
-        if let Some(stripped) = file_name.strip_suffix(ext) {
-            return stripped;
-        }
-    }
-    file_name
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -371,13 +357,6 @@ pub struct OperationSelection {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Operation {
-    /// Compress files
-    Compress {
-        paths: Vec<PathBuf>,
-        to: PathBuf,
-        archive_type: ArchiveType,
-        password: Option<String>,
-    },
     /// Copy items
     Copy {
         paths: Vec<PathBuf>,
@@ -393,12 +372,6 @@ pub enum Operation {
     },
     /// Empty the trash
     EmptyTrash,
-    /// Uncompress files
-    Extract {
-        paths: Box<[PathBuf]>,
-        to: PathBuf,
-        password: Option<String>,
-    },
     /// Move items
     Move {
         paths: Vec<PathBuf>,
@@ -440,7 +413,6 @@ pub enum Operation {
 #[derive(Clone, Debug)]
 pub enum OperationErrorType {
     Generic(String),
-    PasswordRequired,
 }
 #[derive(Clone, Debug)]
 pub struct OperationError {
@@ -470,11 +442,6 @@ impl OperationError {
         }
     }
 
-    pub fn from_kind(kind: OperationErrorType, controller: &Controller) -> Self {
-        controller.set_state(ControllerState::Failed);
-        Self { kind }
-    }
-
     pub fn from_msg(m: impl Into<String>) -> Self {
         Self {
             kind: OperationErrorType::Generic(m.into()),
@@ -488,7 +455,6 @@ impl std::fmt::Display for OperationError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match &self.kind {
             OperationErrorType::Generic(s) => s.fmt(f),
-            OperationErrorType::PasswordRequired => f.write_str("Password required"),
         }
     }
 }
@@ -503,13 +469,6 @@ impl Operation {
             ControllerState::Failed => fl!("progress-failed", percent = percent),
         };
         match self {
-            Self::Compress { paths, to, .. } => fl!(
-                "compressing",
-                items = paths.len(),
-                from = paths_parent_name(paths),
-                to = file_name(to),
-                progress = progress()
-            ),
             Self::Copy { paths, to } => fl!(
                 "copying",
                 items = paths.len(),
@@ -528,17 +487,6 @@ impl Operation {
                 fl!("deleting", items = items.len(), progress = progress())
             }
             Self::EmptyTrash => fl!("emptying-trash", progress = progress()),
-            Self::Extract {
-                paths,
-                to,
-                password: _,
-            } => fl!(
-                "extracting",
-                items = paths.len(),
-                from = paths_parent_name(paths),
-                to = file_name(to),
-                progress = progress()
-            ),
             Self::Move { paths, to, .. } => fl!(
                 "moving",
                 items = paths.len(),
@@ -577,12 +525,6 @@ impl Operation {
 
     pub fn completed_text(&self) -> String {
         match self {
-            Self::Compress { paths, to, .. } => fl!(
-                "compressed",
-                items = paths.len(),
-                from = paths_parent_name(paths),
-                to = file_name(to)
-            ),
             Self::Copy { paths, to } => fl!(
                 "copied",
                 items = paths.len(),
@@ -597,16 +539,6 @@ impl Operation {
             ),
             Self::DeleteTrash { items } => fl!("deleted", items = items.len()),
             Self::EmptyTrash => fl!("emptied-trash"),
-            Self::Extract {
-                paths,
-                to,
-                password: _,
-            } => fl!(
-                "extracted",
-                items = paths.len(),
-                from = paths_parent_name(paths),
-                to = file_name(to)
-            ),
             Self::Move { paths, to, .. } => fl!(
                 "moved",
                 items = paths.len(),
@@ -643,12 +575,10 @@ impl Operation {
     pub const fn show_progress_notification(&self) -> bool {
         // Long running operations show a progress notification
         match self {
-            Self::Compress { .. }
-            | Self::Copy { .. }
+            Self::Copy { .. }
             | Self::Delete { .. }
             | Self::DeleteTrash { .. }
             | Self::EmptyTrash
-            | Self::Extract { .. }
             | Self::Move { .. }
             | Self::PermanentlyDelete { .. }
             | Self::Restore { .. } => true,
@@ -663,9 +593,7 @@ impl Operation {
 
     pub fn toast(&self) -> Option<String> {
         match self {
-            Self::Compress { .. } => Some(self.completed_text()),
             Self::Delete { .. } => Some(self.completed_text()),
-            Self::Extract { .. } => Some(self.completed_text()),
             //TODO: more toasts
             _ => None,
         }
@@ -681,191 +609,6 @@ impl Operation {
 
         //TODO: IF ERROR, RETURN AN Operation THAT CAN UNDO THE CURRENT STATE
         let paths: Result<OperationSelection, OperationError> = match self {
-            Self::Compress {
-                paths,
-                to,
-                archive_type,
-                password,
-            } => {
-                let controller_c = controller.clone();
-                compio::runtime::spawn_blocking(
-                    move || -> Result<OperationSelection, OperationError> {
-                        let controller = controller_c;
-                        let Some(relative_root) = to.parent() else {
-                            return Err(OperationError::from_err(
-                                format!("path {} has no parent directory", to.display()),
-                                &controller,
-                            ));
-                        };
-
-                        let op_sel = OperationSelection {
-                            ignored: paths.clone(),
-                            selected: vec![to.clone()],
-                        };
-
-                        let mut paths = paths;
-                        for path in &paths.clone() {
-                            if path.is_dir() {
-                                let new_paths_it = WalkDir::new(path).into_iter();
-                                for entry in new_paths_it.skip(1) {
-                                    let entry = entry
-                                        .map_err(|e| OperationError::from_err(e, &controller))?;
-                                    paths.push(entry.into_path());
-                                }
-                            }
-                        }
-
-                        match archive_type {
-                            ArchiveType::Tgz => {
-                                let mut archive = fs::File::create(&to)
-                                    .map(io::BufWriter::new)
-                                    .map(|w| {
-                                        flate2::write::GzEncoder::new(
-                                            w,
-                                            flate2::Compression::default(),
-                                        )
-                                    })
-                                    .map(tar::Builder::new)
-                                    .map_err(|e| OperationError::from_err(e, &controller))?;
-
-                                let total_paths = paths.len();
-                                for (i, path) in paths.iter().enumerate() {
-                                    futures::executor::block_on(async {
-                                        controller
-                                            .check()
-                                            .await
-                                            .map_err(|e| OperationError::from_state(e, &controller))
-                                    })?;
-
-                                    controller.set_items(i as u64, total_paths as u64);
-
-                                    if let Some(relative_path) = path
-                                        .strip_prefix(relative_root)
-                                        .map_err(|e| OperationError::from_err(e, &controller))?
-                                        .to_str()
-                                    {
-                                        archive
-                                            .append_path_with_name(path, relative_path)
-                                            .map_err(|e| {
-                                                OperationError::from_err(e, &controller)
-                                            })?;
-                                    }
-                                }
-
-                                archive
-                                    .finish()
-                                    .map_err(|e| OperationError::from_err(e, &controller))?;
-                            }
-                            ArchiveType::Zip => {
-                                let mut archive = fs::File::create(&to)
-                                    .map(io::BufWriter::new)
-                                    .map(zip::ZipWriter::new)
-                                    .map_err(|e| OperationError::from_err(e, &controller))?;
-
-                                let total_paths = paths.len();
-                                let mut buffer = vec![0; 4 * 1024 * 1024];
-                                for (i, path) in paths.iter().enumerate() {
-                                    futures::executor::block_on(async {
-                                        controller
-                                            .check()
-                                            .await
-                                            .map_err(|s| OperationError::from_state(s, &controller))
-                                    })?;
-
-                                    controller.set_items(i as u64, total_paths as u64);
-
-                                    let mut zip_options = zip::write::SimpleFileOptions::default();
-                                    if password.is_some() {
-                                        zip_options = zip_options.with_aes_encryption(
-                                            Aes256,
-                                            password.as_deref().unwrap(),
-                                        );
-                                    }
-                                    if let Some(relative_path) = path
-                                        .strip_prefix(relative_root)
-                                        .map_err(|e| OperationError::from_err(e, &controller))?
-                                        .to_str()
-                                    {
-                                        let mut file = fs::File::open(path).map_err(|e| {
-                                            OperationError::from_err(e, &controller)
-                                        })?;
-                                        let metadata = file.metadata().map_err(|e| {
-                                            OperationError::from_err(e, &controller)
-                                        })?;
-
-                                        if let Ok(modified) = metadata.modified()
-                                            && let Some(last_modified) =
-                                                archive::system_time_to_zip_date_time(modified)
-                                        {
-                                            zip_options =
-                                                zip_options.last_modified_time(last_modified);
-                                        }
-
-                                        #[cfg(unix)]
-                                        {
-                                            use std::os::unix::fs::MetadataExt;
-                                            let mode = metadata.mode();
-                                            zip_options = zip_options.unix_permissions(mode);
-                                        }
-
-                                        if path.is_file() {
-                                            let total = metadata.len();
-                                            if total >= 4 * 1024 * 1024 * 1024 {
-                                                // The large file option must be enabled for files above 4 GiB
-                                                zip_options = zip_options.large_file(true);
-                                            }
-                                            archive
-                                                .start_file(relative_path, zip_options)
-                                                .map_err(|e| {
-                                                    OperationError::from_err(e, &controller)
-                                                })?;
-                                            let mut current = 0;
-                                            loop {
-                                                futures::executor::block_on(async {
-                                                    controller.check().await.map_err(|s| {
-                                                        OperationError::from_state(s, &controller)
-                                                    })
-                                                })?;
-
-                                                let count =
-                                                    file.read(&mut buffer).map_err(|e| {
-                                                        OperationError::from_err(e, &controller)
-                                                    })?;
-                                                if count == 0 {
-                                                    break;
-                                                }
-                                                archive.write_all(&buffer[..count]).map_err(
-                                                    |e| OperationError::from_err(e, &controller),
-                                                )?;
-                                                current += count;
-
-                                                let file_progress = current as f32 / total as f32;
-                                                let total_progress =
-                                                    (i as f32 + file_progress) / total_paths as f32;
-                                                controller.set_progress(total_progress);
-                                            }
-                                        } else {
-                                            archive
-                                                .add_directory(relative_path, zip_options)
-                                                .map_err(|e| {
-                                                    OperationError::from_err(e, &controller)
-                                                })?;
-                                        }
-                                    }
-                                }
-
-                                archive
-                                    .finish()
-                                    .map_err(|e| OperationError::from_err(e, &controller))?;
-                            }
-                        }
-
-                        Ok(op_sel)
-                    },
-                )
-                .await
-                .map_err(wrap_compio_spawn_error)?
-            }
             Self::Copy { paths, to } => {
                 copy_or_move(paths, to, Method::Copy, msg_tx, controller).await
             }
@@ -960,54 +703,6 @@ impl Operation {
                 .map_err(wrap_compio_spawn_error)?
                 .map_err(|e| OperationError::from_err(e, &controller))?;
                 Ok(OperationSelection::default())
-            }
-            Self::Extract {
-                paths,
-                to,
-                password,
-            } => {
-                let controller_clone = controller.clone();
-                compio::runtime::spawn(async move {
-                    let op_sel = compio::runtime::spawn_blocking(move || {
-                        let controller = controller_clone;
-                        let total_paths = paths.len();
-                        let mut op_sel = OperationSelection::default();
-                        for (i, path) in paths.iter().enumerate() {
-                            futures::executor::block_on(async {
-                                controller
-                                    .check()
-                                    .await
-                                    .map_err(|s| OperationError::from_state(s, &controller))
-                            })?;
-
-                            controller.set_items(i as u64, total_paths as u64);
-
-                            if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
-                                let dir_name = get_directory_name(file_name);
-                                let mut new_dir = to.join(dir_name);
-
-                                if new_dir.exists()
-                                    && let Some(new_dir_parent) = new_dir.parent()
-                                {
-                                    new_dir = copy_unique_path(&new_dir, new_dir_parent);
-                                }
-
-                                op_sel.ignored.push(path.clone());
-                                op_sel.selected.push(new_dir.clone());
-
-                                crate::archive::extract(path, &new_dir, &password, &controller)?;
-                            }
-                        }
-
-                        Ok::<_, OperationError>(op_sel)
-                    })
-                    .await
-                    .map_err(wrap_compio_spawn_error)??;
-
-                    Ok::<_, OperationError>(op_sel)
-                })
-                .await
-                .map_err(wrap_compio_spawn_error)?
             }
             Self::Move {
                 paths,
@@ -1547,47 +1242,6 @@ mod tests {
 
         assert!(file_path.exists(), "Original file should still exist");
         assert!(expected.exists(), "File should have been copied");
-
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test(compio::test)]
-    async fn extract_zip_with_files_and_symlink() -> Result<(), Box<dyn std::error::Error>> {
-        let fs = tempdir()?;
-        let archive_path = fs.path().join("archive.zip");
-        let extract_dir = fs.path().join("archive");
-
-        {
-            let file = File::create(&archive_path)?;
-            let mut archive = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default();
-
-            archive.add_directory("a/", options)?;
-            archive.start_file("a/FileA", options)?;
-            archive.write_all(b"a")?;
-            archive.start_file("FileB", options)?;
-            archive.write_all(b"b")?;
-            archive.add_symlink("FileC", "a/FileA", options)?;
-            archive.finish()?;
-        }
-
-        let (tx, _rx) = mpsc::channel(1);
-        Operation::Extract {
-            paths: Box::new([archive_path]),
-            to: fs.path().to_path_buf(),
-            password: None,
-        }
-        .perform(&sync::Mutex::new(tx).into(), Controller::default())
-        .await?;
-
-        assert_eq!(fs::read_to_string(extract_dir.join("a/FileA"))?, "a");
-        assert_eq!(fs::read_to_string(extract_dir.join("FileB"))?, "b");
-
-        let link = extract_dir.join("FileC");
-        assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
-        assert_eq!(fs::read_link(&link)?, Path::new("a/FileA"));
-        assert_eq!(fs::read_to_string(&link)?, "a");
 
         Ok(())
     }

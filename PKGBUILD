@@ -15,8 +15,9 @@ license=('GPL-3.0-only')
 # separate gvfs-smb package (pulls smbclient). Required so SMB works out of the box.
 # avahi provides avahi-browse used to populate network:/// via mDNS (needs avahi-daemon
 # running - enabled at the WMDE session/stack level).
+# wmde-archiver: packing, unpacking and opening archives are its; Files only starts it.
 depends=('glibc' 'gcc-libs' 'glib2' 'libxkbcommon' 'wayland' 'mesa' 'fontconfig' 'freetype2'
-         'gvfs' 'gvfs-smb' 'avahi')
+         'gvfs' 'gvfs-smb' 'avahi' 'wmde-archiver')
 optdepends=('cosmic-icons: COSMIC icon theme')
 # makedepends: same toolchain/libs that build the fork in Docker (Dockerfile.build) + glib2.
 makedepends=('rust' 'cargo' 'just' 'git' 'clang' 'lld' 'pkgconf' 'glib2' 'mesa' 'wayland'
