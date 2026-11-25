@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use cosmic::iced::futures::StreamExt;
-use zbus::zvariant::Value;
+use zbus::Variant as Value;
 
 use crate::fl;
 use crate::spawn_detached::spawn_detached;

@@ -12,8 +12,8 @@ use cosmic::iced::futures::StreamExt;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::sleep;
 use zbus::Connection;
+use zbus::Variant as Value;
 use zbus::fdo::DBusProxy;
-use zbus::zvariant::Value;
 
 /// The desktop file id, suffix included - that is how libunity builds the uri and how every
 /// receiver expects it. Receivers strip the suffix themselves.
