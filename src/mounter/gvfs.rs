@@ -222,10 +222,14 @@ fn network_scan(uri: &str, sizes: IconSizes) -> Result<Vec<Item>, String> {
         let (mime, icon_handle_grid, icon_handle_list, icon_handle_list_condensed) =
             if metadata.is_dir() {
                 let dir_icon = |size| {
-                    widget::icon::from_name(if is_mountable { "folder-remote" } else { "folder" })
-                        .prefer_svg(true)
-                        .size(size)
-                        .handle()
+                    widget::icon::from_name(if is_mountable {
+                        "folder-remote"
+                    } else {
+                        "folder"
+                    })
+                    .prefer_svg(true)
+                    .size(size)
+                    .handle()
                 };
                 (
                     "inode/directory".parse().unwrap(),
@@ -286,8 +290,12 @@ fn discovered_device_items(sizes: IconSizes) -> Vec<Item> {
                 DeviceKind::Scanner => "scanner",
                 DeviceKind::Other => "network-workgroup",
             };
-            let icon =
-                |size| widget::icon::from_name(icon_name).prefer_svg(true).size(size).handle();
+            let icon = |size| {
+                widget::icon::from_name(icon_name)
+                    .prefer_svg(true)
+                    .size(size)
+                    .handle()
+            };
             // Browse the device with the scheme it actually advertises (smb/sftp/ftp/nfs/dav).
             // A device with nothing browsable but a published web UI (a printer's admin page)
             // gets that URL instead - the double-click handler opens http(s) in a browser.

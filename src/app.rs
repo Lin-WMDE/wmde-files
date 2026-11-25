@@ -1863,7 +1863,9 @@ impl App {
     // current disk's total/used/free. With a selection: the selected count + combined size.
     fn wmde_status_bar(&self) -> Element<'_, Message> {
         let cosmic_theme::Spacing {
-            space_xxxs, space_s, ..
+            space_xxxs,
+            space_s,
+            ..
         } = theme::spacing();
         let tab_opt = self.tab_model.active_data::<Tab>();
         let (count, selected_count, selected_size) = match tab_opt {
@@ -1962,7 +1964,9 @@ impl App {
 
     fn wmde_sidebar(&self) -> Element<'_, Message> {
         let cosmic_theme::Spacing {
-            space_xxxs, space_xxs, ..
+            space_xxxs,
+            space_xxs,
+            ..
         } = theme::spacing();
         let current_path = self
             .tab_model
@@ -1998,11 +2002,7 @@ impl App {
                         uri,
                         name: net_name,
                         path: net_path,
-                    } => Location::Network(
-                        uri.clone(),
-                        net_name.clone(),
-                        Some(net_path.clone()),
-                    ),
+                    } => Location::Network(uri.clone(), net_name.clone(), Some(net_path.clone())),
                     _ => Location::Path(path.clone()),
                 };
                 col = col.push(wmde_sidebar_entry(ic, name, location, selected));
@@ -2100,9 +2100,9 @@ impl App {
         // shares themselves follow. Shown only when a mounter backend (gvfs) is present,
         // mirroring the upstream nav item.
         if !MOUNTERS.is_empty() {
-            let net_selected = self.tab_model.active_data::<Tab>().is_some_and(|t| {
-                matches!(&t.location, Location::Network(uri, ..) if uri == "network:///")
-            });
+            let net_selected = self.tab_model.active_data::<Tab>().is_some_and(
+                |t| matches!(&t.location, Location::Network(uri, ..) if uri == "network:///"),
+            );
             col = col.push(sidebar::header(fl!("networks")));
             col = col.push(wmde_sidebar_entry(
                 sidebar::named("network-workgroup"),
@@ -3999,8 +3999,7 @@ impl Application for App {
                         #[cfg(target_os = "linux")]
                         {
                             // Use the dialog ID to make it float
-                            settings.platform_specific.application_id =
-                                DIALOG_APP_ID.to_string();
+                            settings.platform_specific.application_id = DIALOG_APP_ID.to_string();
                         }
 
                         let (id, command) = window::open(settings);
@@ -5478,10 +5477,12 @@ impl Application for App {
                         // Otherwise mount it on demand (auth dialog if needed) then navigate, like
                         // GNOME Files.
                         tab::Command::NetworkDriveOpen(uri, name) => {
-                            let already_mounted = self.mounter_items.values().flatten().any(|item| {
-                                item.is_mounted()
-                                    && item.uri().trim_end_matches('/') == uri.trim_end_matches('/')
-                            });
+                            let already_mounted =
+                                self.mounter_items.values().flatten().any(|item| {
+                                    item.is_mounted()
+                                        && item.uri().trim_end_matches('/')
+                                            == uri.trim_end_matches('/')
+                                });
                             if already_mounted {
                                 commands.push(self.update(Message::TabMessage(
                                     None,
@@ -5535,8 +5536,10 @@ impl Application for App {
 
                             self.tab_model.text_set(entity, tab_title);
                             // WMDE: keep the tab icon in sync with the location
-                            if let Some(location) =
-                                self.tab_model.data::<Tab>(entity).map(|t| t.location.clone())
+                            if let Some(location) = self
+                                .tab_model
+                                .data::<Tab>(entity)
+                                .map(|t| t.location.clone())
                             {
                                 self.tab_model.icon_set(entity, wmde_tab_icon(&location));
                             }
@@ -5814,9 +5817,10 @@ impl Application for App {
                             for path in &*recently_trashed {
                                 for item in &items {
                                     if let ItemMetadata::Trash { ref entry, .. } = item.metadata
-                                        && &entry.original_path == path {
-                                            paths.push(entry.clone());
-                                        }
+                                        && &entry.original_path == path
+                                    {
+                                        paths.push(entry.clone());
+                                    }
                                 }
                             }
                         }
@@ -7386,9 +7390,7 @@ impl Application for App {
                 .on_close(|entity| Message::TabClose(Some(entity)))
                 .on_dnd_enter(Message::DndEnterTab)
                 .on_dnd_leave(|_| Message::DndExitTab)
-                .on_dnd_drop(|entity, data, action| {
-                    Message::DndDropTab(entity, data, action)
-                })
+                .on_dnd_drop(|entity, data, action| Message::DndDropTab(entity, data, action))
                 .drag_id(self.tab_drag_id)
                 .width(Length::Shrink)
                 .into(),
@@ -7404,7 +7406,6 @@ impl Application for App {
         } = theme::spacing();
 
         let mut tab_column = widget::column::with_capacity(4);
-
 
         // WMDE: search lives in the navigation row now (persistent field), so the old
         // condensed-mode search input here would double up on the same widget Id.
@@ -7502,7 +7503,9 @@ impl Application for App {
                         .class(theme::Container::custom(|theme| {
                             widget::container::Style {
                                 background: Some(cosmic::iced::Background::Color(
-                                    cosmic::iced::Color::from(theme.cosmic().background(false).divider),
+                                    cosmic::iced::Color::from(
+                                        theme.cosmic().background(false).divider,
+                                    ),
                                 )),
                                 // WMDE: a 1px rule has to land on one pixel row. Unsnapped it
                                 // smears across two at half intensity - iced only rounds a fill
@@ -8805,4 +8808,3 @@ fn wmde_drive_entry(
         ejectable.then(|| Message::WmdeEject(path)),
     )
 }
-

@@ -2,6 +2,7 @@
 use cosmic::desktop::fde::{DesktopEntry, get_languages_from_env};
 use cosmic::iced::advanced::graphics;
 use cosmic::iced::advanced::text::{self, Paragraph};
+use cosmic::iced::advanced::widget::text::Style as TextStyle;
 use cosmic::iced::alignment::Vertical;
 use cosmic::iced::clipboard::dnd::DndAction;
 use cosmic::iced::core::mouse::ScrollDelta;
@@ -16,7 +17,6 @@ use cosmic::iced::{
 };
 use cosmic::widget::menu::action::MenuAction;
 use cosmic::widget::menu::key_bind::KeyBind;
-use cosmic::iced::advanced::widget::text::Style as TextStyle;
 use cosmic::widget::{self, DndDestination, DndSource, Id, RcElementWrapper, Widget, space};
 use cosmic::{Apply, Element, cosmic_theme, font, theme};
 use i18n_embed::LanguageLoader;
@@ -238,48 +238,16 @@ fn button_style(
     //TODO: move to libcosmic?
     theme::Button::Custom {
         active: Box::new(move |focused, theme| {
-            button_appearance(
-                theme,
-                selected,
-                highlighted,
-                cut,
-                focused,
-                accent,
-                desktop,
-            )
+            button_appearance(theme, selected, highlighted, cut, focused, accent, desktop)
         }),
         disabled: Box::new(move |theme| {
-            button_appearance(
-                theme,
-                selected,
-                highlighted,
-                cut,
-                false,
-                accent,
-                desktop,
-            )
+            button_appearance(theme, selected, highlighted, cut, false, accent, desktop)
         }),
         hovered: Box::new(move |focused, theme| {
-            button_appearance(
-                theme,
-                selected,
-                highlighted,
-                cut,
-                focused,
-                accent,
-                desktop,
-            )
+            button_appearance(theme, selected, highlighted, cut, focused, accent, desktop)
         }),
         pressed: Box::new(move |focused, theme| {
-            button_appearance(
-                theme,
-                selected,
-                highlighted,
-                cut,
-                focused,
-                accent,
-                desktop,
-            )
+            button_appearance(theme, selected, highlighted, cut, focused, accent, desktop)
         }),
     }
 }
@@ -3079,8 +3047,8 @@ impl Tab {
                 }
                 row = row.push(popover);
                 let mut column = widget::column::with_capacity(4)
-            .padding([0, 0])
-            .width(Length::Fill);
+                    .padding([0, 0])
+                    .width(Length::Fill);
                 column = column.push(row);
                 return column.into();
             }
@@ -3251,8 +3219,8 @@ impl Tab {
         // WMDE: address field (breadcrumbs) framed like a Win11 input; nav buttons stay outside,
         // with a leading icon of the current location (Win11-style).
         let loc_icon = wmde_location_icon(&self.location);
-        let mut field_row = widget::row::with_capacity(children.len() + 4)
-            .align_y(Alignment::Center);
+        let mut field_row =
+            widget::row::with_capacity(children.len() + 4).align_y(Alignment::Center);
         field_row = field_row.push(widget::icon::icon(loc_icon).size(16));
         field_row =
             field_row.push(widget::space::horizontal().width(Length::Fixed(space_xxs.into())));
@@ -3268,24 +3236,24 @@ impl Tab {
             widget::tooltip::Position::Bottom,
         ));
         let crumbs = widget::container(field_row)
-        .class(theme::Container::custom(|theme| widget::container::Style {
-            background: Some(crate::app::wmde_surface(theme).into()),
-            border: Border {
-                color: crate::app::wmde_field_border(theme),
-                width: 1.0,
-                radius: [2.0; 4].into(),
-            },
-            // WMDE: the 1px frame is the whole point of this field, and its twin - the search
-            // input to its right - is a text_input, which libcosmic always paints snapped. Left
-            // unsnapped, the two matching Win11 fields render side by side with one crisp frame
-            // and one smeared across two rows at half intensity.
-            snap: true,
-            ..Default::default()
-        }))
-        .padding([0, space_xxs])
-        .height(Length::Fixed(32.0))
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
+            .class(theme::Container::custom(|theme| widget::container::Style {
+                background: Some(crate::app::wmde_surface(theme).into()),
+                border: Border {
+                    color: crate::app::wmde_field_border(theme),
+                    width: 1.0,
+                    radius: [2.0; 4].into(),
+                },
+                // WMDE: the 1px frame is the whole point of this field, and its twin - the search
+                // input to its right - is a text_input, which libcosmic always paints snapped. Left
+                // unsnapped, the two matching Win11 fields render side by side with one crisp frame
+                // and one smeared across two rows at half intensity.
+                snap: true,
+                ..Default::default()
+            }))
+            .padding([0, space_xxs])
+            .height(Length::Fixed(32.0))
+            .align_y(Vertical::Center)
+            .width(Length::Fill);
         row = row.push(crumbs);
         let mut column = widget::column::with_capacity(4)
             .padding([0, 0])
@@ -3541,21 +3509,19 @@ impl Tab {
                                 matches!(self.mode, Mode::Desktop),
                                 item.state.cut,
                             ))
-                                .id(item.state.button_id.clone())
-                                .padding([0, space_xxxs])
-                                // Fixed two-line label area: a one-line name reserves the same
-                                // height, so all selection rectangles match.
-                                .height(Length::Fixed(f32::from(text_height)))
-                                .class(button_style(
-                                    false,
-                                    false,
-                                    item.state.cut,
-                                    true,
-                                    matches!(self.mode, Mode::Desktop),
-                                )),
-                            widget::text::body(
-                                item.tooltip_opt.as_deref().unwrap_or(&item.name),
-                            ),
+                            .id(item.state.button_id.clone())
+                            .padding([0, space_xxxs])
+                            // Fixed two-line label area: a one-line name reserves the same
+                            // height, so all selection rectangles match.
+                            .height(Length::Fixed(f32::from(text_height)))
+                            .class(button_style(
+                                false,
+                                false,
+                                item.state.cut,
+                                true,
+                                matches!(self.mode, Mode::Desktop),
+                            )),
+                            widget::text::body(item.tooltip_opt.as_deref().unwrap_or(&item.name)),
                             widget::tooltip::Position::Bottom,
                         )
                         .into(),
@@ -3586,7 +3552,10 @@ impl Tab {
                         widget::container(column)
                             // A little breathing room under the label, inside the border.
                             .padding([0, 0, space_xxxs, 0])
-                            .class(selection_container(item.state.selected, item.state.highlighted)),
+                            .class(selection_container(
+                                item.state.selected,
+                                item.state.highlighted,
+                            )),
                     )
                     .width(Length::Fixed(item_width as f32))
                     .height(Length::Fixed(item_height as f32));
@@ -3713,14 +3682,26 @@ impl Tab {
                             .on_press(Message::Click(Some(*i)))
                             .padding(space_xxxs)
                             // WMDE: painted once on the wrapping container, as in grid_view.
-                            .class(button_style(false, false, item.state.cut, false, false)),
+                            .class(button_style(
+                                false,
+                                false,
+                                item.state.cut,
+                                false,
+                                false,
+                            )),
                             widget::button::custom(Item::grid_display_name(
                                 item.display_name.clone(),
                             ))
                             .id(item.state.button_id.clone())
                             .on_press(Message::Click(Some(*i)))
                             .padding([0, space_xxxs])
-                            .class(button_style(false, false, item.state.cut, true, false)),
+                            .class(button_style(
+                                false,
+                                false,
+                                item.state.cut,
+                                true,
+                                false,
+                            )),
                         ];
 
                         let column =
@@ -3730,10 +3711,9 @@ impl Tab {
 
                         // Same as grid_view: the rectangle hugs the content, the outer
                         // container keeps the cell size.
-                        let column = widget::container(
-                            widget::container(column)
-                                .class(selection_container(item.state.selected, item.state.highlighted)),
-                        )
+                        let column = widget::container(widget::container(column).class(
+                            selection_container(item.state.selected, item.state.highlighted),
+                        ))
                         .width(Length::Fixed(item_width as f32))
                         .height(Length::Fixed(item_height as f32));
 
@@ -4182,11 +4162,12 @@ impl Tab {
 
         // WMDE: App/Desktop draw the address bar app-level (full width under the menu);
         // dialogs draw it here so they keep breadcrumbs, back/forward and Ctrl+L.
-        let location_view_opt: Option<Element<'_, Message>> = if matches!(self.mode, Mode::Dialog(_)) {
-            Some(self.location_view())
-        } else {
-            None
-        };
+        let location_view_opt: Option<Element<'_, Message>> =
+            if matches!(self.mode, Mode::Dialog(_)) {
+                Some(self.location_view())
+            } else {
+                None
+            };
         // WMDE: sort-column headers live in the body above the list so they stay column-aligned.
         let list_header_opt: Option<Element<'_, Message>> = {
             let size = self.size_opt.get().unwrap_or_else(|| Size::new(0.0, 0.0));
