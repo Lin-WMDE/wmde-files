@@ -37,7 +37,6 @@ mod network_discovery;
 pub mod operation;
 pub mod scan;
 pub mod shortcuts;
-mod sidebar;
 mod spawn_detached;
 pub mod tab;
 mod thumb_budget;

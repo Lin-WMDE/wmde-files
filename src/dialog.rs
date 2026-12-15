@@ -42,10 +42,10 @@ use crate::key_bind::key_binds;
 use crate::localize::LANGUAGE_SORTER;
 use crate::location::{Location, SearchLocation};
 use crate::mounter::{MOUNTERS, MounterItem, MounterItems, MounterKey, MounterMessage};
-use crate::sidebar;
 use crate::tab::{self, HeadingOptions, Tab};
 use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
 use crate::{fl, home_dir, menu, mime_icon};
+use cosmic::wmde_sidebar as sidebar;
 
 #[derive(Clone, Debug)]
 pub struct DialogMessage(cosmic::Action<Message>);
@@ -1136,7 +1136,7 @@ impl App {
                 }),
                 Message::TabMessage(tab::Message::Location(target)),
                 None,
-                ejectable.then(|| Message::WmdeEject(path)),
+                ejectable.then(|| (Message::WmdeEject(path), fl!("eject"))),
             )
         };
 

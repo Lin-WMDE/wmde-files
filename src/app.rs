@@ -77,12 +77,12 @@ use crate::operation::{
     Controller, Counts, Operation, OperationError, OperationSelection, ReplaceResult,
     copy_unique_path,
 };
-use crate::sidebar;
 use crate::spawn_detached::spawn_detached;
 use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
 use crate::trash::{Trash, TrashExt};
 use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
 use crate::{FxOrderMap, context_action, fl, home_dir, menu, mime_icon};
+use cosmic::wmde_sidebar as sidebar;
 
 /// Window-manager app id used for floating file-chooser dialog windows.
 /// Must stay byte-identical to wmde-comp's tiling exception for this id.
@@ -8766,6 +8766,6 @@ fn wmde_drive_entry(
         fraction,
         Message::TabMessage(None, tab::Message::Location(location.clone())),
         Some(Message::WmdeOpenInBackgroundTab(location)),
-        ejectable.then(|| Message::WmdeEject(path)),
+        ejectable.then(|| (Message::WmdeEject(path), fl!("eject"))),
     )
 }
