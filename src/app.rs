@@ -2112,7 +2112,7 @@ impl App {
 
         widget::scrollable(col)
             .height(Length::Fill)
-            .width(Length::Fixed(208.0))
+            .width(Length::Fixed(sidebar::WIDTH))
             .into()
     }
 
