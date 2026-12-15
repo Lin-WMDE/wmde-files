@@ -2433,6 +2433,11 @@ impl Tab {
                     Location::Desktop(to, ..)
                     | Location::Path(to)
                     | Location::Network(_, _, Some(to)) => {
+                        // WMDE: a drag out of an archive window names no files to compare.
+                        if from.archiver.is_some() {
+                            commands.push(Command::DropFiles(to, from));
+                            return commands;
+                        }
                         if let Ok(entries) = fs::read_dir(&to) {
                             for i in entries.into_iter().filter_map(Result::ok) {
                                 let i = i.path();

@@ -114,6 +114,7 @@ required-features = ["gvfs"]
 
 [features]
 default = [
+    "archiver",
     "dbus-config",
     "desktop",
     "gvfs",
@@ -122,6 +123,9 @@ default = [
     "wayland",
     "wgpu",
 ]
+# WMDE: a drag out of a wmde-archiver window, dropped here, is unpacked by the archiver
+# straight into the folder of the drop: a call to it over the session bus (src/archiver.rs).
+archiver = ["dep:zbus"]
 dbus-config = ["libcosmic/dbus-config"]
 desktop = ["libcosmic/desktop", "dep:cosmic-mime-apps", "dep:xdg"]
 desktop-applet = []

@@ -10,4 +10,4 @@ zbus = { version = "6", features = ["tokio-multithread"] }
 [dependencies.wmde-files]
 path = ".."
 default-features = false
-features = ["automount", "desktop", "gvfs", "wayland", "desktop-applet"]
+features = ["archiver", "automount", "desktop", "gvfs", "wayland", "desktop-applet"]

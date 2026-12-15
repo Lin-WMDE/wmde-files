@@ -3787,6 +3787,7 @@ impl Application for App {
                 self.clipboard_cache = ClipboardCache::Files(ClipboardPaste {
                     paths: paths.map(|p| p.to_path_buf()).collect(),
                     kind: ClipboardKind::Copy,
+                    archiver: None,
                 });
                 let contents =
                     ClipboardCopy::new(ClipboardKind::Copy, self.selected_paths(entity_opt));
@@ -3833,6 +3834,7 @@ impl Application for App {
                 self.clipboard_cache = ClipboardCache::Files(ClipboardPaste {
                     paths: paths.map(|p| p.to_path_buf()).collect(),
                     kind: ClipboardKind::Cut { is_dnd: false },
+                    archiver: None,
                 });
                 let contents = ClipboardCopy::new(
                     ClipboardKind::Cut { is_dnd: false },
@@ -4746,6 +4748,18 @@ impl Application for App {
                 }
             }
             Message::PasteContents(to, mut contents) => {
+                // WMDE: a drag out of an archive window - the archiver unpacks it into `to`.
+                if let Some(request) = contents.archiver.take() {
+                    #[cfg(feature = "archiver")]
+                    return Task::perform(crate::archiver::extract_to(request, to), |()| {
+                        cosmic::action::none()
+                    });
+                    #[cfg(not(feature = "archiver"))]
+                    {
+                        log::warn!("a wmde-archiver drag reached a build without the archiver feature: {request:?}");
+                        return Task::none();
+                    }
+                }
                 contents.paths.retain(|p| *p != to);
                 if !contents.paths.is_empty() {
                     return match contents.kind {
@@ -5818,8 +5832,11 @@ impl Application for App {
                             ClipboardPaste {
                                 kind,
                                 paths: data.paths,
+                                archiver: data.archiver,
                             },
                         )),
+                        // WMDE: a drag out of an archive has nothing to put in the trash.
+                        _ if data.archiver.is_some() => Task::none(),
                         Location::Trash if matches!(action, DndAction::Move) => {
                             self.delete(data.paths)
                         }
@@ -5876,6 +5893,8 @@ impl Application for App {
                         _ => ClipboardKind::Copy,
                     };
                     let ret = match &tab.location {
+                        // WMDE: a drag out of an archive has nothing to put in the trash.
+                        Location::Trash if data.archiver.is_some() => Task::none(),
                         Location::Trash if matches!(action, DndAction::Move) => {
                             self.delete(data.paths)
                         }
@@ -5886,6 +5905,7 @@ impl Application for App {
                                     ClipboardPaste {
                                         kind,
                                         paths: data.paths,
+                                        archiver: data.archiver,
                                     },
                                 ))
                             } else {

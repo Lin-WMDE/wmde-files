@@ -108,14 +108,21 @@ impl AsMimeTypes for ClipboardCopy {
 pub struct ClipboardPaste {
     pub kind: ClipboardKind,
     pub paths: Vec<PathBuf>,
+    /// WMDE: a drag out of a wmde-archiver window, with no paths: the archiver unpacks it into
+    /// the folder of the drop itself.
+    pub archiver: Option<crate::archiver::Extract>,
 }
 
 impl AllowedMimeTypes for ClipboardPaste {
     fn allowed() -> Cow<'static, [String]> {
-        Cow::from(vec![
-            "x-special/gnome-copied-files".to_string(),
-            "text/uri-list".to_string(),
-        ])
+        let mut allowed = Vec::with_capacity(3);
+        // WMDE: first, so a drag out of an archive window comes as the archiver's own request
+        // and not as files unpacked into its cache to be copied again.
+        #[cfg(feature = "archiver")]
+        allowed.push(crate::archiver::DRAG_MIME.to_string());
+        allowed.push("x-special/gnome-copied-files".to_string());
+        allowed.push("text/uri-list".to_string());
+        Cow::from(allowed)
     }
 }
 
@@ -128,6 +135,15 @@ impl TryFrom<(Vec<u8>, String)> for ClipboardPaste {
         let mut paths = Vec::new();
 
         match mime.as_str() {
+            crate::archiver::DRAG_MIME => {
+                let request = crate::archiver::Extract::parse(&data)
+                    .ok_or("unreadable wmde-archiver drag")?;
+                return Ok(Self {
+                    kind,
+                    paths,
+                    archiver: Some(request),
+                });
+            }
             "text/uri-list" => {
                 let text = str::from_utf8(&data)?;
                 let _lines = text.lines();
@@ -161,7 +177,11 @@ impl TryFrom<(Vec<u8>, String)> for ClipboardPaste {
             }
             _ => Err(format!("unsupported mime type {mime:?}"))?,
         }
-        Ok(Self { kind, paths })
+        Ok(Self {
+            kind,
+            paths,
+            archiver: None,
+        })
     }
 }
 
