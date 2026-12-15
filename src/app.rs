@@ -36,7 +36,7 @@ use cosmic::widget::dnd_destination::DragId;
 use cosmic::widget::menu::action::MenuAction;
 use cosmic::widget::menu::key_bind::KeyBind;
 use cosmic::widget::segmented_button::{self, Entity, ReorderEvent};
-use cosmic::widget::{self, icon, settings, space};
+use cosmic::widget::{self, DndDestination, icon, settings, space};
 use cosmic::{Application, ApplicationExt, Element, cosmic_theme, executor, surface, theme};
 use mime_guess::Mime;
 use notify_debouncer_full::notify::{self, RecommendedWatcher};
@@ -367,6 +367,14 @@ impl MenuAction for NavMenuAction {
     }
 }
 
+/// WMDE: what a drag over a sidebar row points at - the folder of the row itself, or the slot
+/// at this index in `config.favorites`, where a dropped path becomes a new bookmark.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SidebarDrop {
+    Into(Location),
+    Insert(usize),
+}
+
 /// Messages that are used specifically by our [`App`].
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -525,12 +533,13 @@ pub enum Message {
     ZoomOut(Option<Entity>),
     DndHoverLocTimeout(Location),
     DndHoverTabTimeout(Entity),
-    DndEnterNav(Entity),
-    DndExitNav,
+    DndEnterNav(SidebarDrop),
+    DndExitNav(SidebarDrop),
     DndEnterTab(Entity, Vec<String>),
     DndExitTab,
     DndDropTab(Entity, Option<ClipboardPaste>, DndAction),
-    DndDropNav(Entity, Option<ClipboardPaste>, DndAction),
+    DndDropNav(Location, Option<ClipboardPaste>, DndAction),
+    DndAddFavorites(usize, Option<ClipboardPaste>),
     Recents,
     #[cfg(all(feature = "wayland", feature = "desktop-applet"))]
     OutputEvent(OutputEvent, WlOutput),
@@ -807,7 +816,7 @@ pub struct App {
         FxHashSet<PathBuf>,
     )>,
     windows: FxHashMap<window::Id, Window>,
-    nav_dnd_hover: Option<(Location, Instant)>,
+    nav_dnd_hover: Option<(SidebarDrop, Instant)>,
     tab_dnd_hover: Option<(Entity, Instant)>,
     type_select_prefix: String,
     type_select_last_key: Option<Instant>,
@@ -1913,37 +1922,55 @@ impl App {
                 _ => None,
             });
         let active_location = self.tab_model.active_data::<Tab>().map(|t| &t.location);
+        let hover = self.nav_dnd_hover.as_ref().map(|(target, _)| target);
         let mut col = widget::column::with_capacity(self.config.favorites.len() + 8)
             .spacing(space_xxxs)
             .padding([space_xxxs, space_xxs]);
 
-        for favorite in self.config.favorites.iter() {
-            if let Some(path) = favorite.path_opt() {
-                let name = if matches!(favorite, Favorite::Home) {
-                    fl!("home")
-                } else if let Favorite::Network { name, .. } = favorite {
-                    name.clone()
-                } else if let Some(file_name) = path.file_name().and_then(|x| x.to_str()) {
-                    file_name.to_string()
-                } else {
-                    fl!("filesystem")
-                };
-                let ic = if path.is_dir() {
-                    crate::item::folder_icon(&path, 16)
-                } else {
-                    sidebar::named("text-x-generic")
-                };
-                let selected = current_path.as_deref() == Some(path.as_path());
-                let location = match favorite {
-                    Favorite::Network {
-                        uri,
-                        name: net_name,
-                        path: net_path,
-                    } => Location::Network(uri.clone(), net_name.clone(), Some(net_path.clone())),
-                    _ => Location::Path(path.clone()),
-                };
-                col = col.push(wmde_sidebar_entry(ic, name, location, selected));
-            }
+        // The bookmarks on show, with their index in `config.favorites`: a drop on the edge of
+        // one inserts there.
+        let shown: Vec<(usize, &Favorite, PathBuf)> = self
+            .config
+            .favorites
+            .iter()
+            .enumerate()
+            .filter_map(|(index, favorite)| favorite.path_opt().map(|path| (index, favorite, path)))
+            .collect();
+        for (n, (index, favorite, path)) in shown.iter().enumerate() {
+            let (index, favorite, path) = (*index, *favorite, path.clone());
+            let after = shown
+                .get(n + 1)
+                .map_or(self.config.favorites.len(), |(next, ..)| *next);
+            let name = if matches!(favorite, Favorite::Home) {
+                fl!("home")
+            } else if let Favorite::Network { name, .. } = favorite {
+                name.clone()
+            } else if let Some(file_name) = path.file_name().and_then(|x| x.to_str()) {
+                file_name.to_string()
+            } else {
+                fl!("filesystem")
+            };
+            let ic = if path.is_dir() {
+                crate::item::folder_icon(&path, 16)
+            } else {
+                sidebar::named("text-x-generic")
+            };
+            let selected = current_path.as_deref() == Some(path.as_path());
+            let location = match favorite {
+                Favorite::Network {
+                    uri,
+                    name: net_name,
+                    path: net_path,
+                } => Location::Network(uri.clone(), net_name.clone(), Some(net_path.clone())),
+                _ => Location::Path(path.clone()),
+            };
+            col = col.push(wmde_favorite_drop(
+                wmde_sidebar_entry(ic, name, location.clone(), selected),
+                path.is_dir().then_some(location),
+                (index, after),
+                n + 1 == shown.len(),
+                hover,
+            ));
         }
 
         if self.config.show_recents {
@@ -1955,15 +1982,19 @@ impl App {
             ));
         }
 
-        col = col.push(wmde_sidebar_entry(
-            sidebar::named(if self.wmde_trash_empty {
-                "user-trash"
-            } else {
-                "user-trash-full"
-            }),
-            fl!("trash"),
+        col = col.push(wmde_row_drop(
+            wmde_sidebar_entry(
+                sidebar::named(if self.wmde_trash_empty {
+                    "user-trash"
+                } else {
+                    "user-trash-full"
+                }),
+                fl!("trash"),
+                Location::Trash,
+                active_location == Some(&Location::Trash),
+            ),
             Location::Trash,
-            active_location == Some(&Location::Trash),
+            hover,
         ));
 
         // --- WMDE: devices with disk-usage bars ---
@@ -2025,7 +2056,19 @@ impl App {
                 }
             });
             let selected = active_location == Some(&location);
-            wmde_drive_entry(name, ic, location, path, selected, fraction, ejectable)
+            wmde_row_drop(
+                wmde_drive_entry(
+                    name,
+                    ic,
+                    location.clone(),
+                    path,
+                    selected,
+                    fraction,
+                    ejectable,
+                ),
+                location,
+                hover,
+            )
         };
 
         for (name, ic, location, path, ejectable) in drives {
@@ -4756,7 +4799,9 @@ impl Application for App {
                     });
                     #[cfg(not(feature = "archiver"))]
                     {
-                        log::warn!("a wmde-archiver drag reached a build without the archiver feature: {request:?}");
+                        log::warn!(
+                            "a wmde-archiver drag reached a build without the archiver feature: {request:?}"
+                        );
                         return Task::none();
                     }
                 }
@@ -5807,53 +5852,77 @@ impl Application for App {
                 }
                 return self.update(Message::TabConfig(config));
             }
-            Message::DndEnterNav(entity) => {
-                if let Some(location) = self.nav_model.data::<Location>(entity) {
-                    self.nav_dnd_hover = Some((location.clone(), Instant::now()));
-                    let location = location.clone();
+            Message::DndEnterNav(target) => {
+                self.nav_dnd_hover = Some((target.clone(), Instant::now()));
+                if let SidebarDrop::Into(location) = target {
                     return Task::perform(tokio::time::sleep(HOVER_DURATION), move |()| {
                         cosmic::Action::App(Message::DndHoverLocTimeout(location.clone()))
                     });
                 }
             }
-            Message::DndExitNav => {
-                self.nav_dnd_hover = None;
+            Message::DndExitNav(target) => {
+                if self
+                    .nav_dnd_hover
+                    .as_ref()
+                    .is_some_and(|(hovered, _)| *hovered == target)
+                {
+                    self.nav_dnd_hover = None;
+                }
             }
-            Message::DndDropNav(entity, data, action) => {
+            Message::DndDropNav(location, data, action) => {
                 self.nav_dnd_hover = None;
-                if let Some((location, data)) = self.nav_model.data::<Location>(entity).zip(data) {
+                if let Some(data) = data {
                     let kind = match action {
                         DndAction::Move => ClipboardKind::Cut { is_dnd: true },
                         _ => ClipboardKind::Copy,
                     };
-                    let ret = match location {
-                        Location::Path(p) => self.update(Message::PasteContents(
-                            p.clone(),
+                    return match (&location, location.path_opt()) {
+                        // WMDE: a drag out of an archive has nothing to put in the trash.
+                        (Location::Trash, _) if data.archiver.is_some() => Task::none(),
+                        (Location::Trash, _) if matches!(action, DndAction::Move) => {
+                            self.delete(data.paths)
+                        }
+                        (_, Some(path)) => self.update(Message::PasteContents(
+                            path.clone(),
                             ClipboardPaste {
                                 kind,
                                 paths: data.paths,
                                 archiver: data.archiver,
                             },
                         )),
-                        // WMDE: a drag out of an archive has nothing to put in the trash.
-                        _ if data.archiver.is_some() => Task::none(),
-                        Location::Trash if matches!(action, DndAction::Move) => {
-                            self.delete(data.paths)
-                        }
                         _ => {
-                            log::warn!("Copy to trash is not supported.");
+                            log::warn!("{action:?} to {location:?} is not supported.");
                             Task::none()
                         }
                     };
-                    return ret;
+                }
+            }
+            // WMDE: a drop on the edge of a bookmark adds the dropped paths as bookmarks right
+            // there, the same way "Add to sidebar" adds them at the end.
+            Message::DndAddFavorites(index, data) => {
+                self.nav_dnd_hover = None;
+                // A drag out of an archive names nothing on disk to bookmark.
+                if let Some(data) = data.filter(|data| data.archiver.is_none()) {
+                    let mut favorites = self.config.favorites.clone();
+                    let mut at = index.min(favorites.len());
+                    for path in data.paths {
+                        let favorite = Favorite::from_path(path);
+                        let favorite_path = favorite.path_opt();
+                        if !favorites.iter().any(|f| f.path_opt() == favorite_path) {
+                            favorites.insert(at, favorite);
+                            at += 1;
+                        }
+                    }
+                    if favorites != self.config.favorites {
+                        config_set!(favorites, favorites);
+                        return self.update_config();
+                    }
                 }
             }
             Message::DndHoverLocTimeout(location) => {
-                if self
-                    .nav_dnd_hover
-                    .as_ref()
-                    .is_some_and(|(loc, i)| *loc == location && i.elapsed() >= HOVER_DURATION)
-                {
+                if self.nav_dnd_hover.as_ref().is_some_and(|(target, i)| {
+                    *target == SidebarDrop::Into(location.clone()) && i.elapsed() >= HOVER_DURATION
+                }) {
                     self.nav_dnd_hover = None;
                     let entity = self.tab_model.active();
                     let title_opt = match self.tab_model.data_mut::<Tab>(entity) {
@@ -8534,6 +8603,151 @@ fn wmde_sidebar_entry(
         Message::TabMessage(None, tab::Message::Location(location.clone())),
         Some(Message::WmdeOpenInBackgroundTab(location)),
     )
+}
+
+// WMDE: the sidebar as a drop target. A drop on a row lands in its folder, as a drop on a folder
+// in the list does. A bookmark row also takes new bookmarks: its top and bottom quarters insert
+// the dropped paths before or after it - Nemo, the reference for this sidebar, works the same way.
+fn wmde_drop_zone(
+    content: impl Into<Element<'static, Message>>,
+    target: SidebarDrop,
+) -> Element<'static, Message> {
+    let enter = target.clone();
+    let leave = target.clone();
+    let zone = match target {
+        SidebarDrop::Into(location) => {
+            DndDestination::for_data::<ClipboardPaste>(content, move |data, action| {
+                Message::DndDropNav(location.clone(), data, action)
+            })
+        }
+        // A new bookmark copies nothing, and a source that took the drop for a move could
+        // delete its original: the insertion slots accept copying only.
+        SidebarDrop::Insert(index) => {
+            DndDestination::for_data::<ClipboardPaste>(content, move |data, _| {
+                Message::DndAddFavorites(index, data)
+            })
+            .action(DndAction::Copy)
+            .preferred_action(DndAction::Copy)
+        }
+    };
+    zone.on_enter(move |_, _, _| Message::DndEnterNav(enter.clone()))
+        .on_leave(move || Message::DndExitNav(leave.clone()))
+        .into()
+}
+
+// WMDE: the look of a row under a drag aimed at its folder - that of a folder in the list under
+// one, with the sidebar's own corner radius. The wrapper stays when it is idle, so the widget
+// tree keeps its shape between frames.
+fn wmde_drop_highlight(
+    content: Element<'static, Message>,
+    hovered: bool,
+) -> Element<'static, Message> {
+    let container = widget::container(content);
+    if !hovered {
+        return container.into();
+    }
+    container
+        .class(theme::Container::custom(|theme| {
+            let accent = theme.cosmic().accent_color();
+            let mut fill = accent;
+            fill.alpha = 0.2;
+            widget::container::Style {
+                background: Some(cosmic::iced::Background::Color(fill.into())),
+                border: cosmic::iced::Border {
+                    color: accent.into(),
+                    width: 1.0,
+                    radius: [2.0; 4].into(),
+                },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
+// WMDE: a row that takes a drop into its folder as a whole - the trash, a drive, a share.
+fn wmde_row_drop(
+    row: Element<'static, Message>,
+    location: Location,
+    hover: Option<&SidebarDrop>,
+) -> Element<'static, Message> {
+    let target = SidebarDrop::Into(location);
+    let hovered = hover == Some(&target);
+    wmde_drop_zone(wmde_drop_highlight(row, hovered), target)
+}
+
+// WMDE: a bookmark row. Transparent drop bands lie over it: a quarter of its height on top
+// (insert at `before`), half in the middle (into the folder - `None` for a bookmarked file, which
+// takes no drop) and a quarter at the bottom (insert at `after`, the index of the next bookmark
+// on show). The bands take no mouse interaction, so clicks still reach the row underneath. The
+// line of an insertion is drawn on the top edge of the row after it; only the last row draws one
+// on its bottom edge.
+fn wmde_favorite_drop(
+    row: Element<'static, Message>,
+    into: Option<Location>,
+    (before, after): (usize, usize),
+    last: bool,
+    hover: Option<&SidebarDrop>,
+) -> Element<'static, Message> {
+    let band = |portion: u16| {
+        widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::FillPortion(portion))
+    };
+    let into = into.map(SidebarDrop::Into);
+    let before = SidebarDrop::Insert(before);
+    let after = SidebarDrop::Insert(after);
+    let hovered = into.is_some() && hover == into.as_ref();
+    let middle = match into {
+        Some(target) => wmde_drop_zone(band(2), target),
+        None => band(2).into(),
+    };
+    let line = if hover == Some(&before) {
+        Some(true)
+    } else if last && hover == Some(&after) {
+        Some(false)
+    } else {
+        None
+    };
+    let mut layers = vec![
+        wmde_drop_highlight(row, hovered),
+        widget::column::with_children(vec![
+            wmde_drop_zone(band(1), before),
+            middle,
+            wmde_drop_zone(band(1), after),
+        ])
+        .height(Length::Fill)
+        .into(),
+    ];
+    if let Some(at_top) = line {
+        let rule: Element<'static, Message> = widget::container(widget::Space::new())
+            .width(Length::Fill)
+            .height(Length::Fixed(2.0))
+            .class(theme::Container::custom(|theme| widget::container::Style {
+                background: Some(cosmic::iced::Background::Color(
+                    theme.cosmic().accent_color().into(),
+                )),
+                snap: true,
+                ..Default::default()
+            }))
+            .into();
+        let rest: Element<'static, Message> = widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        let edge = if at_top {
+            vec![rule, rest]
+        } else {
+            vec![rest, rule]
+        };
+        layers.push(
+            widget::column::with_children(edge)
+                .height(Length::Fill)
+                .into(),
+        );
+    }
+    cosmic::iced::widget::Stack::with_children(layers)
+        .width(Length::Fill)
+        .into()
 }
 
 fn wmde_drive_entry(
