@@ -5923,7 +5923,9 @@ impl Application for App {
                 if self.nav_dnd_hover.as_ref().is_some_and(|(target, i)| {
                     *target == SidebarDrop::Into(location.clone()) && i.elapsed() >= HOVER_DURATION
                 }) {
-                    self.nav_dnd_hover = None;
+                    // WMDE: the hover stays set - the drag is still over the row and the row keeps
+                    // its drop highlight. The timer is armed once per enter, so the folder does not
+                    // open again.
                     let entity = self.tab_model.active();
                     let title_opt = match self.tab_model.data_mut::<Tab>(entity) {
                         Some(tab) => {
