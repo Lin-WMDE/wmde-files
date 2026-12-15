@@ -7313,24 +7313,7 @@ impl Application for App {
                 widget::row::with_children(vec![
                     self.wmde_sidebar(),
                     // WMDE: thin vertical separator between the sidebar and content (Win11)
-                    widget::container(widget::space::vertical())
-                        .width(Length::Fixed(1.0))
-                        .height(Length::Fill)
-                        .class(theme::Container::custom(|theme| {
-                            widget::container::Style {
-                                background: Some(cosmic::iced::Background::Color(
-                                    cosmic::iced::Color::from(
-                                        theme.cosmic().background(false).divider,
-                                    ),
-                                )),
-                                // WMDE: a 1px rule has to land on one pixel row. Unsnapped it
-                                // smears across two at half intensity - iced only rounds a fill
-                                // to the grid when snap is set, and the default leaves it off.
-                                snap: true,
-                                ..Default::default()
-                            }
-                        }))
-                        .into(),
+                    sidebar::rule(),
                     content,
                 ])
                 .into(),
