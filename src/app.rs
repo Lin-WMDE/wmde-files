@@ -8619,18 +8619,19 @@ fn wmde_drop_zone(
 }
 
 // WMDE: the look of a row under a drag aimed at its folder - that of a folder in the list under
-// one, with the sidebar's own corner radius. The wrapper stays when it is idle, so the widget
-// tree keeps its shape between frames.
+// one, with the sidebar's own corner radius. It is a layer over the row, not a background under
+// it: the selected row paints an opaque background that would hide it, and the row it is aimed at
+// turns selected as soon as the hover opens its folder. The layer stays when it is idle, so the
+// widget tree keeps its shape between frames.
 fn wmde_drop_highlight(
     content: Element<'static, Message>,
     hovered: bool,
 ) -> Element<'static, Message> {
-    let container = widget::container(content);
-    if !hovered {
-        return container.into();
-    }
-    container
-        .class(theme::Container::custom(|theme| {
+    let mut layer = widget::container(widget::Space::new())
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if hovered {
+        layer = layer.class(theme::Container::custom(|theme| {
             let accent = theme.cosmic().accent_color();
             let mut fill = accent;
             fill.alpha = 0.2;
@@ -8643,7 +8644,10 @@ fn wmde_drop_highlight(
                 },
                 ..Default::default()
             }
-        }))
+        }));
+    }
+    cosmic::iced::widget::Stack::with_children([content, layer.into()])
+        .width(Length::Fill)
         .into()
 }
 
