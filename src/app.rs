@@ -1451,6 +1451,8 @@ impl App {
             if let Some((op, controller)) = self.pending_operations.remove(&id) {
                 // Only show dialog if not cancelled
                 if !controller.is_cancelled() {
+                    // WMDE: the dialog is drawn only in the main window, which may be gone.
+                    log::error!("operation {id} failed: {err}");
                     failed.push(id);
                 }
 
@@ -1479,6 +1481,9 @@ impl App {
         self.wmde_unity_publish();
         // WMDE: see `handle_completed_operations`.
         tasks.push(self.wmde_operations_sync());
+        // WMDE: a failed or cancelled last operation ends the run just as a finished one
+        // does: close the notification and let a process without windows exit.
+        tasks.push(self.update_notification());
         Task::batch(tasks)
     }
 
@@ -2234,6 +2239,9 @@ impl App {
                     cosmic::action::app(Message::MaybeExit)
                 });
             }
+            // WMDE: no notification to close - it never came, or is still on its way - does
+            // not cancel the exit check.
+            return Task::future(async move { cosmic::action::app(Message::MaybeExit) });
         }
 
         Task::none()
@@ -4249,8 +4257,10 @@ impl Application for App {
             }
             Message::MaybeExit => {
                 // WMDE: the operations window counts as a reason to stay. It can outlive the
-                // main window, and quitting under it would take the window with it.
-                if self.core.main_window_id().is_none()
+                // main window, and quitting under it would take the window with it. The
+                // desktop-icons layer has no main window at all and never exits here.
+                if matches!(self.mode, Mode::App)
+                    && self.core.main_window_id().is_none()
                     && self.pending_operations.is_empty()
                     && self.operations_window.is_none()
                 {
@@ -4512,6 +4522,8 @@ impl Application for App {
             #[cfg(feature = "notify")]
             Message::Notification(notification) => {
                 self.notification_opt = Some(notification);
+                // WMDE: the operations may have ended while the notification was being shown.
+                return self.update_notification();
             }
             Message::NotifyEvents(events) => {
                 log::debug!("{events:?}");
@@ -5781,11 +5793,12 @@ impl Application for App {
             }
             Message::WindowCloseRequest(id) => {
                 // WMDE: a close asked for while the window is still alive. The operations
-                // window turns it into the question; everything else keeps the old behaviour
-                // of closing the main window.
+                // window turns it into the question, the main window closes. The embedded
+                // file dialog ("Copy to", "Move to") cancels itself from its own
+                // subscription; closing the main window for it took the whole manager down.
                 if self.operations_window == Some(id) {
                     self.operations_confirm_cancel = true;
-                } else {
+                } else if self.core.main_window_id() == Some(id) {
                     return self.update(Message::WindowClose);
                 }
             }

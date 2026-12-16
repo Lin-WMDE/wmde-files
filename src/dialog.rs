@@ -462,6 +462,7 @@ enum Message {
     None,
     Cancel,
     Choice(usize, usize),
+    CloseRequested(window::Id),
     Config(Config),
     DialogCancel,
     DialogComplete,
@@ -1654,6 +1655,15 @@ impl Application for App {
                 self.result_opt = Some(DialogResult::Cancel);
                 return window::close(self.flags.window_id);
             }
+            // WMDE: Alt+F4 or the panel's close on the dialog window. The window opts out of
+            // closing itself (`exit_on_close_request: false`), so without this nothing closed
+            // it in the portal or the editors. The listener hears every window of the host
+            // process, hence the id check.
+            Message::CloseRequested(window_id) => {
+                if window_id == self.flags.window_id {
+                    return self.update(Message::Cancel);
+                }
+            }
             Message::Choice(choice_i, option_i) => {
                 if let Some(choice) = self.choices.get_mut(choice_i) {
                     match choice {
@@ -1943,16 +1953,14 @@ impl Application for App {
                             && let Some(path) = item.path_opt()
                         {
                             paths.push(path.clone());
-                            if self.flags.config.show_recents {
-                                let _ = update_recently_used(
-                                    path,
-                                    Self::APP_ID.to_string(),
-                                    "wmde-files".to_string(),
-                                    None,
-                                );
-                            }
                         }
                     }
+                }
+
+                // WMDE: a single-choice dialog never answers with several paths, however
+                // they came to be selected.
+                if !self.flags.kind.multiple() && paths.len() > 1 {
+                    return Task::none();
                 }
 
                 // Ensure selection is allowed
@@ -1975,6 +1983,18 @@ impl Application for App {
 
                 // If there are proper matching items, return them
                 if !paths.is_empty() {
+                    // WMDE: recents are written for what is returned, not for a selection
+                    // the checks above turned down.
+                    if self.flags.config.show_recents {
+                        for path in &paths {
+                            let _ = update_recently_used(
+                                path,
+                                Self::APP_ID.to_string(),
+                                "wmde-files".to_string(),
+                                None,
+                            );
+                        }
+                    }
                     self.result_opt = Some(DialogResult::Open(paths));
                     return window::close(self.flags.window_id);
                 }
@@ -2326,6 +2346,9 @@ impl Application for App {
                 },
                 Event::Keyboard(KeyEvent::ModifiersChanged(modifiers)) => {
                     Some(Message::ModifiersChanged(modifiers))
+                }
+                Event::Window(window::Event::CloseRequested) => {
+                    Some(Message::CloseRequested(window_id))
                 }
                 _ => None,
             }),
