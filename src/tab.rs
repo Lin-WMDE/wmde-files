@@ -22,7 +22,7 @@ use cosmic::{Apply, Element, cosmic_theme, font, theme};
 use i18n_embed::LanguageLoader;
 use icu::datetime::{DateTimeFormatter, fieldsets};
 use mime_guess::{Mime, mime};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -51,7 +51,7 @@ use crate::dialog::DialogKind;
 use crate::format_time::{FormatTime, date_time_formatter, format_time, time_formatter};
 use crate::item::{
     ChecksumState, DirSize, FileChecksums, Item, ItemMetadata, ItemThumbnail, SearchItem,
-    folder_icon_symbolic, folder_name, item_from_path, item_from_search_item,
+    folder_icon_symbolic, item_from_path, item_from_search_item,
 };
 use crate::localize::LANGUAGE_SORTER;
 use crate::location::{EditLocation, Location, SearchLocation};
@@ -811,7 +811,9 @@ impl Tab {
             .as_ref()
             .and_then(|items| items.iter().enumerate().find(|i| i.1.state.highlighted))
             .map(|(i, _)| i);
-        let selected = self.selected_locations();
+        // WMDE: a set, not the Vec - with thousands selected, a lookup per item made every
+        // rescan quadratic on the UI thread. Same in refresh_cut and select_paths.
+        let selected: FxHashSet<Location> = self.selected_locations().into_iter().collect();
         for item in &mut items {
             item.state.selected = false;
             if let Some(location) = &item.location_opt
@@ -842,11 +844,12 @@ impl Tab {
     }
 
     pub fn refresh_cut(&mut self, locations: &[PathBuf]) {
+        let locations: FxHashSet<&Path> = locations.iter().map(PathBuf::as_path).collect();
         if let Some(ref mut items) = self.items_opt {
             for item in items.iter_mut() {
                 item.state.cut = false;
                 if let Some(location_path) = item.location_opt.as_ref().and_then(Location::path_opt)
-                    && locations.contains(location_path)
+                    && locations.contains(location_path.as_path())
                 {
                     item.state.cut = true;
                 }
@@ -872,6 +875,10 @@ impl Tab {
     }
 
     pub fn select_all(&mut self) {
+        // WMDE: a single-choice file dialog must not end up with every file selected.
+        if !self.mode.multiple() {
+            return;
+        }
         if let Some(ref mut items) = self.items_opt {
             for item in items.iter_mut() {
                 if !self.config.show_hidden && item.hidden {
@@ -898,10 +905,14 @@ impl Tab {
     }
 
     pub fn select_name(&mut self, name: &str) {
+        // WMDE: search results and recents can hold several items of one name; a
+        // single-choice dialog takes only the first.
+        let multiple = self.mode.multiple();
         self.select_focus = None;
         if let Some(ref mut items) = self.items_opt {
             for (i, item) in items.iter_mut().enumerate() {
-                item.state.selected = item.name == name;
+                item.state.selected =
+                    item.name == name && (multiple || self.select_focus.is_none());
                 if item.state.selected {
                     self.select_focus = Some(i);
                 }
@@ -1020,6 +1031,7 @@ impl Tab {
     }
 
     pub fn select_paths(&mut self, paths: Vec<PathBuf>) {
+        let paths: FxHashSet<PathBuf> = paths.into_iter().collect();
         self.select_focus = None;
         if let Some(ref mut items) = self.items_opt {
             for (i, item) in items.iter_mut().enumerate() {
@@ -2438,15 +2450,13 @@ impl Tab {
                             commands.push(Command::DropFiles(to, from));
                             return commands;
                         }
-                        if let Ok(entries) = fs::read_dir(&to) {
-                            for i in entries.into_iter().filter_map(Result::ok) {
-                                let i = i.path();
-                                from.paths.retain(|p| &i != p);
-                                if from.paths.is_empty() {
-                                    log::info!("All dropped files already in target directory.");
-                                    return commands;
-                                }
-                            }
+                        // WMDE: a dropped file already in the target folder is one whose
+                        // parent is the target. Comparing against a listing of the folder
+                        // read it synchronously in update and cost O(entries x paths).
+                        from.paths.retain(|p| p.parent() != Some(to.as_path()));
+                        if from.paths.is_empty() {
+                            log::info!("All dropped files already in target directory.");
+                            return commands;
                         }
                         commands.push(Command::DropFiles(to, from));
                     }
@@ -3066,8 +3076,16 @@ impl Tab {
             | Location::Search(SearchLocation::Path(path), ..) => {
                 let excess_str = "...";
                 let excess_width = text_width_body(excess_str);
-                for (index, ancestor) in path.ancestors().enumerate() {
-                    let (name, found_home) = folder_name(ancestor);
+                // WMDE: names come from `location_ancestors`, filled when the location
+                // changes; the list already ends at the home folder. `folder_name` costs a
+                // stat per ancestor and, on gvfs, a synchronous gio query - called here it
+                // ran on every frame, and a stalled network share froze the window.
+                for (index, (ancestor_location, name)) in self.location_ancestors.iter().enumerate()
+                {
+                    let Some(ancestor) = ancestor_location.path_opt() else {
+                        continue;
+                    };
+                    let name = name.clone();
                     let (name_width, name_text) = if children.is_empty() {
                         (
                             text_width_heading(&name),
@@ -3144,7 +3162,7 @@ impl Tab {
                     }
                     children.push(self.dnd_dest(&location, context_menu));
 
-                    if found_home || overflow {
+                    if overflow {
                         break;
                     }
                 }
@@ -4833,9 +4851,16 @@ impl Tab {
                                         let path = path.clone();
 
                                         // Acquire semaphore permit
-                                        let _permit = THUMB_SEMAPHORE.acquire().await.unwrap();
+                                        let permit = THUMB_SEMAPHORE.acquire().await.unwrap();
 
                                         tokio::task::spawn_blocking(move || {
+                                            // WMDE: the permit lives as long as the decode,
+                                            // not as long as the subscription. A row that
+                                            // scrolls out of view drops its subscription,
+                                            // but the blocking task runs on; held here, a
+                                            // fast scroll can no longer stack dozens of
+                                            // decoders past the job limit.
+                                            let _permit = permit;
                                             let start = Instant::now();
                                             let thumbnail = ItemThumbnail::new(
                                                 &path,
