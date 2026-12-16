@@ -107,6 +107,11 @@ pub struct Context {
     bytes_before: Vec<u64>,
     // WMDE: ops the user actually asked for, without the cleanup tail a move appends.
     primary_ops: usize,
+    // WMDE: set once a move with `cross_device_copy` (a drop onto another device) met
+    // EXDEV. The drop is a copy then, and the whole cleanup tail is skipped - not only the
+    // removal of that one file, which left the symlinks and directories of the source to be
+    // removed and ended on "failed to Rmdir".
+    keep_sources: bool,
 }
 
 pub trait OnProgress: Fn(&Op, &Progress) + 'static {}
@@ -134,6 +139,7 @@ impl Context {
             remaining_conflicts: 0,
             bytes_before: Vec::new(),
             primary_ops: 0,
+            keep_sources: false,
         }
     }
 
@@ -512,7 +518,9 @@ impl Op {
         ctx: &mut Context,
         progress: Progress,
     ) -> Result<OpResult, Box<dyn Error>> {
-        if self.skipped.normal.get() || (self.is_cleanup && self.skipped.cleanup.get()) {
+        if self.skipped.normal.get()
+            || (self.is_cleanup && (self.skipped.cleanup.get() || ctx.keep_sources))
+        {
             return Ok(OpResult::skip());
         }
 
@@ -555,6 +563,7 @@ impl Op {
                             if cross_device_copy {
                                 // Do not clean up if cross_device_copy is set
                                 self.skipped.cleanup.set(true);
+                                ctx.keep_sources = true;
                             }
 
                             // Try standard copy if hard link fails with cross device error
@@ -571,7 +580,15 @@ impl Op {
                 compio::fs::remove_file(&self.from).await?;
             }
             OpKind::Rmdir => {
-                compio::fs::remove_dir(&self.from).await?;
+                // WMDE: a source directory that still holds something - an item skipped on a
+                // name conflict - stays where it is. Moving everything else was not a failure.
+                match compio::fs::remove_dir(&self.from).await {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                        return Ok(OpResult::skip());
+                    }
+                    Err(err) => return Err(err.into()),
+                }
             }
             OpKind::Symlink { ref target } => {
                 // Remove `to` if overwriting and it is an existing file

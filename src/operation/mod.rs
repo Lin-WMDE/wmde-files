@@ -1245,4 +1245,53 @@ mod tests {
 
         Ok(())
     }
+
+    /// WMDE: a merge-move where one conflict is answered "Skip" leaves that file - and so its
+    /// directory - in the source. The rest moved; the operation must not fail on the
+    /// directory that cannot be removed.
+    #[test(compio::test)]
+    async fn move_with_a_skipped_conflict_succeeds() -> io::Result<()> {
+        let tmp = empty_fs()?;
+        let path = tmp.path();
+        let source = path.join("source").join("dir");
+        let target = path.join("target");
+        fs::create_dir_all(&source)?;
+        fs::create_dir_all(target.join("dir"))?;
+        File::create(source.join("kept"))?.write_all(b"source")?;
+        File::create(source.join("moved"))?.write_all(b"source")?;
+        File::create(target.join("dir").join("kept"))?.write_all(b"target")?;
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let paths = vec![source.clone()];
+        let to = target.clone();
+        let handle_move = async move {
+            Operation::Move {
+                paths,
+                to,
+                cross_device_copy: false,
+            }
+            .perform(&sync::Mutex::new(tx).into(), Controller::default())
+            .await
+        };
+        let handle_messages = async move {
+            while let Some(msg) = rx.next().await {
+                if let Message::DialogPush(DialogPage::Replace { tx, .. }, _id) = msg {
+                    tx.send(ReplaceResult::Skip(false))
+                        .await
+                        .expect("Sending a response to a replace request should succeed");
+                }
+            }
+        };
+        future::join(handle_messages, handle_move)
+            .await
+            .1
+            .expect("A move with a skipped conflict should succeed");
+
+        assert!(source.join("kept").exists(), "The skipped file stays");
+        assert!(!source.join("moved").exists(), "The other file has moved");
+        assert!(target.join("dir").join("moved").exists());
+        assert_eq!(fs::read(target.join("dir").join("kept"))?, b"target");
+
+        Ok(())
+    }
 }
