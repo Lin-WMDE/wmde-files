@@ -3849,13 +3849,8 @@ impl Tab {
                             children_opt,
                         } => {
                             if metadata.is_dir() {
-                                //TODO: translate
                                 if let Some(children) = children_opt {
-                                    if *children == 1 {
-                                        format!("{children} item")
-                                    } else {
-                                        format!("{children} items")
-                                    }
+                                    fl!("item-count", items = children)
                                 } else {
                                     String::new()
                                 }
@@ -3864,24 +3859,10 @@ impl Tab {
                             }
                         }
                         ItemMetadata::Trash { size, .. } => match size {
-                            TrashItemSize::Entries(entries) => {
-                                //TODO: translate
-                                if *entries == 1 {
-                                    format!("{entries} item")
-                                } else {
-                                    format!("{entries} items")
-                                }
-                            }
+                            TrashItemSize::Entries(entries) => fl!("item-count", items = entries),
                             TrashItemSize::Bytes(bytes) => format_size(*bytes),
                         },
-                        ItemMetadata::SimpleDir { entries } => {
-                            //TODO: translate
-                            if *entries == 1 {
-                                format!("{entries} item")
-                            } else {
-                                format!("{entries} items")
-                            }
-                        }
+                        ItemMetadata::SimpleDir { entries } => fl!("item-count", items = entries),
                         ItemMetadata::SimpleFile { size } => format_size(*size),
                         #[cfg(feature = "gvfs")]
                         ItemMetadata::GvfsPath {
@@ -3893,9 +3874,7 @@ impl Tab {
                             if *is_dir {
                                 // Children are not counted on remote filesystems
                                 match children_opt {
-                                    //TODO: translate
-                                    Some(1) => "1 item".to_string(),
-                                    Some(child_count) => format!("{child_count} items"),
+                                    Some(child_count) => fl!("item-count", items = child_count),
                                     None => String::new(),
                                 }
                             } else {

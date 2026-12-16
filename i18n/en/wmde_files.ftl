@@ -34,6 +34,11 @@ name = Name
 modified = Modified
 trashed-on = Trashed
 size = Size
+# WMDE: the Size column of a folder, its number of children.
+item-count = {$items} {$items ->
+    [one] item
+    *[other] items
+}
 
 # WMDE: the pause and resume buttons of an operation block in the operations window.
 pause = Pause

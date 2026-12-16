@@ -14,6 +14,13 @@ undo = Скасувати
 name = Назва
 modified = Змінено
 size = Розмір
+# WMDE: the Size column of a folder, its number of children.
+item-count =
+    { $items } { $items ->
+        [one] елемент
+        [few] елементи
+       *[other] елементів
+    }
 
 # Dialogs
 
