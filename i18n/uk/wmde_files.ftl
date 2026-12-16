@@ -112,7 +112,7 @@ copied =
     Скопійовано { $items } { $items ->
         [one] елемент
         [few] елементи
-       *[other] елеменів
+       *[other] елементів
     } з «{ $from }» в «{ $to }»
 emptying-trash = Спорожнення { trash } ({ $progress })...
 emptied-trash = Спорожнено { trash }
