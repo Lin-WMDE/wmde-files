@@ -736,20 +736,23 @@ fn wsd_friendly_name(xaddr: &str) -> Option<String> {
         }
     }
 
-    let text = String::from_utf8_lossy(&response);
-    let (headers, raw_body) = text.split_once("\r\n\r\n")?;
+    // WMDE: the body is split and de-chunked as bytes and decoded only afterwards. Chunk
+    // sizes count bytes, and slicing already-decoded text by them panics as soon as a
+    // boundary falls inside a multi-byte character - with `panic = "abort"` any host on
+    // the LAN could kill the process that opened network:///.
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let headers = String::from_utf8_lossy(&response[..split]);
+    let raw_body = &response[split + 4..];
     let chunked = headers.lines().any(|line| {
         let line = line.to_ascii_lowercase();
         line.starts_with("transfer-encoding:") && line.contains("chunked")
     });
-    let decoded;
     let body = if chunked {
-        decoded = dechunk(raw_body);
-        decoded.as_str()
+        dechunk(raw_body)
     } else {
-        raw_body
+        raw_body.to_vec()
     };
-    extract_friendly_name(body)
+    extract_friendly_name(&String::from_utf8_lossy(&body))
 }
 
 fn wsd_get_envelope() -> String {
@@ -776,22 +779,25 @@ fn extract_friendly_name(body: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-/// Decode an HTTP/1.1 `Transfer-Encoding: chunked` body.
-fn dechunk(mut s: &str) -> String {
-    let mut out = String::new();
-    loop {
-        let Some((size_line, rest)) = s.split_once("\r\n") else {
-            break;
-        };
+/// Decode an HTTP/1.1 `Transfer-Encoding: chunked` body. Works on bytes: chunk sizes
+/// count bytes, not characters.
+fn dechunk(mut s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(eol) = s.windows(2).position(|w| w == b"\r\n") {
+        let size_line = String::from_utf8_lossy(&s[..eol]);
         let hex = size_line.split(';').next().unwrap_or("").trim();
         let Ok(n) = usize::from_str_radix(hex, 16) else {
             break;
         };
-        if n == 0 || rest.len() < n {
+        let rest = &s[eol + 2..];
+        if n == 0 {
             break;
         }
-        out.push_str(&rest[..n]);
-        s = rest.get(n..).and_then(|r| r.strip_prefix("\r\n")).unwrap_or("");
+        let Some(data) = rest.get(..n) else {
+            break;
+        };
+        out.extend_from_slice(data);
+        s = rest[n..].strip_prefix(b"\r\n").unwrap_or(&[]);
     }
     out
 }
@@ -836,4 +842,28 @@ fn new_message_id() -> String {
     let d = 0x8000 | (pid & 0x3fff) as u16; // variant bits
     let e = ((pid << 20) ^ nanos ^ (n << 8)) & 0xffff_ffff_ffff;
     format!("urn:uuid:{a:08x}-{b:04x}-{c:04x}-{d:04x}-{e:012x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dechunk;
+
+    #[test]
+    fn dechunk_joins_chunks() {
+        assert_eq!(dechunk(b"3\r\nabc\r\n2;ext\r\nde\r\n0\r\n\r\n"), b"abcde");
+    }
+
+    #[test]
+    fn dechunk_splits_a_character_without_panicking() {
+        // "Д" is two bytes; the first chunk ends after its first byte.
+        let body = b"1\r\n\xd0\r\n1\r\n\x94\r\n0\r\n\r\n";
+        assert_eq!(String::from_utf8_lossy(&dechunk(body)), "Д");
+    }
+
+    #[test]
+    fn dechunk_stops_on_a_short_or_broken_body() {
+        assert_eq!(dechunk(b"5\r\nab"), b"");
+        assert_eq!(dechunk(b"zz\r\nab\r\n"), b"");
+        assert_eq!(dechunk(b"2\r\n\xff\xfe\r\n1\r\n"), b"\xff\xfe");
+    }
 }
