@@ -32,8 +32,13 @@ time::modified,\
 trash::orig-path,\
 trash::deletion-date";
 
-fn percent_decode(s: &str) -> Option<String> {
-    let (mut r, mut b) = (String::with_capacity(s.len()), s.bytes());
+/// WMDE: decodes to bytes and only then to a path. Pushing every decoded byte as a char of
+/// its own turned `%D0%94` into two Latin-1 characters instead of "Д", so a Cyrillic
+/// original path came out garbled and "Restore" aimed at a folder that does not exist.
+fn percent_decode(s: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let (mut r, mut b) = (Vec::with_capacity(s.len()), s.bytes());
     while let Some(c) = b.next() {
         if c == b'%' {
             let (hi, lo) = (b.next()?, b.next()?);
@@ -43,12 +48,12 @@ fn percent_decode(s: &str) -> Option<String> {
                 b'A'..=b'F' => Some(x - b'A' + 10),
                 _ => None,
             };
-            r.push((h(hi)? << 4 | h(lo)?) as char);
+            r.push(h(hi)? << 4 | h(lo)?);
         } else {
-            r.push(c as char);
+            r.push(c);
         }
     }
-    Some(r)
+    Some(PathBuf::from(OsString::from_vec(r)))
 }
 
 /// For a path inside a trash `files/` directory, reconstruct the original path
@@ -67,7 +72,7 @@ pub fn original_path_for_trash_child(p: &Path) -> Option<PathBuf> {
     let info = std::fs::read_to_string(root.join("info").join(trashinfo_name)).ok()?;
     let orig = percent_decode(info.lines().find_map(|l| l.strip_prefix("Path="))?.trim())?;
     let rel = p.strip_prefix(files.join(top)).ok()?;
-    let mut result = PathBuf::from(&orig);
+    let mut result = orig;
     if !rel.as_os_str().is_empty() {
         result.push(rel);
     }
@@ -362,5 +367,21 @@ impl TrashExt for Trash {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+    use std::path::PathBuf;
+
+    #[test]
+    fn percent_decode_keeps_multibyte_characters() {
+        assert_eq!(
+            percent_decode("/home/u/%D0%94%D0%BE%D0%BA"),
+            Some(PathBuf::from("/home/u/Док"))
+        );
+        assert_eq!(percent_decode("/a%20b"), Some(PathBuf::from("/a b")));
+        assert_eq!(percent_decode("/bad%2"), None);
     }
 }
