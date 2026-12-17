@@ -199,12 +199,12 @@
             actions: [
                 (
                     action: "TabViewList",
-                    label: { "": "List view", "uk": "Перегляд списком" },
+                    label: { "": "Details", "uk": "Таблиця" },
                     defaults: [(modifiers: [Ctrl], key: "1")],
                 ),
                 (
                     action: "TabViewGrid",
-                    label: { "": "Grid view", "uk": "Перегляд таблицею" },
+                    label: { "": "Icons", "uk": "Значки" },
                     defaults: [(modifiers: [Ctrl], key: "2")],
                 ),
                 (
