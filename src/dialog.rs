@@ -210,6 +210,7 @@ pub struct DialogSettings {
     app_id: String,
     kind: DialogKind,
     path_opt: Option<PathBuf>,
+    parent: Option<window::Id>,
 }
 
 impl DialogSettings {
@@ -231,6 +232,14 @@ impl DialogSettings {
         self.path_opt = Some(path);
         self
     }
+
+    /// WMDE: the window that opens the dialog, open in the same process. The dialog window
+    /// becomes its modal child, and the compositor centres it on that window. With `None` the
+    /// compositor places it as any new window.
+    pub fn parent(mut self, parent: Option<window::Id>) -> Self {
+        self.parent = parent;
+        self
+    }
 }
 
 impl Default for DialogSettings {
@@ -239,6 +248,7 @@ impl Default for DialogSettings {
             app_id: App::APP_ID.to_string(),
             kind: DialogKind::OpenFile,
             path_opt: None,
+            parent: None,
         }
     }
 }
@@ -274,6 +284,8 @@ impl<M: Send + 'static> Dialog<M> {
         #[cfg(target_os = "linux")]
         {
             settings.platform_specific.application_id = dialog_settings.app_id;
+            settings.platform_specific.parent = dialog_settings.parent;
+            settings.platform_specific.modal = dialog_settings.parent.is_some();
         }
 
         let (window_id, window_command) = window::open(settings);

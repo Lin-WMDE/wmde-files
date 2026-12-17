@@ -1071,7 +1071,8 @@ impl App {
             let (mut dialog, dialog_task) = Dialog::new(
                 DialogSettings::new()
                     .kind(DialogKind::OpenFolder)
-                    .path(destination),
+                    .path(destination)
+                    .parent(self.core.main_window_id()),
                 Message::FileDialogMessage,
                 on_result,
             );
