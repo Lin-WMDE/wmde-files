@@ -1610,12 +1610,9 @@ impl Application for App {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
-        // WMDE: Esc dismisses the "not found" message, not the whole dialog.
-        if matches!(
-            self.dialog_pages.front(),
-            Some(DialogPage::WmdeNotFound { .. })
-        ) {
-            self.dialog_pages.pop_front();
+        // WMDE: Esc, and closing the window of a page, dismisses the topmost page - a new
+        // folder, replace or "not found" - and leaves the dialog under it open.
+        if self.dialog_pages.pop_front().is_some() {
             return Task::none();
         }
 

@@ -3703,6 +3703,20 @@ impl Application for App {
     fn on_escape(&mut self) -> Task<Self::Message> {
         let entity = self.tab_model.active();
 
+        // WMDE: Esc in the destination picker or in a window of its own is the picker's: its
+        // own `on_escape` gets the same key, and the main window behind it keeps its state.
+        if let Some(dialog) = &self.file_dialog_opt
+            && let Some(focused) = self.core.focused_window()
+        {
+            #[cfg(feature = "wayland")]
+            let in_picker = focused == dialog.window_id() || dialog.contains_surface(&focused);
+            #[cfg(not(feature = "wayland"))]
+            let in_picker = focused == dialog.window_id();
+            if in_picker {
+                return Task::none();
+            }
+        }
+
         // Close dialog if open
         if let Some((_page, task)) = self.dialog_pages.pop_front() {
             return task;
