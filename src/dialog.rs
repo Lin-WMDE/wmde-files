@@ -211,6 +211,7 @@ pub struct DialogSettings {
     kind: DialogKind,
     path_opt: Option<PathBuf>,
     parent: Option<window::Id>,
+    foreign_parent: Option<String>,
 }
 
 impl DialogSettings {
@@ -240,6 +241,15 @@ impl DialogSettings {
         self.parent = parent;
         self
     }
+
+    /// WMDE: the window of another program that opens the dialog, as a portal request's
+    /// `parent_window` names it (`wayland:<handle>` from xdg-foreign). The dialog window
+    /// becomes its modal child, as with [`Self::parent`], which wins when both are given. An
+    /// `x11:` window or an empty string leaves the placement to the compositor.
+    pub fn foreign_parent(mut self, parent_window: Option<String>) -> Self {
+        self.foreign_parent = parent_window;
+        self
+    }
 }
 
 impl Default for DialogSettings {
@@ -249,6 +259,7 @@ impl Default for DialogSettings {
             kind: DialogKind::OpenFile,
             path_opt: None,
             parent: None,
+            foreign_parent: None,
         }
     }
 }
@@ -284,8 +295,11 @@ impl<M: Send + 'static> Dialog<M> {
         #[cfg(target_os = "linux")]
         {
             settings.platform_specific.application_id = dialog_settings.app_id;
+            // The modal hint goes out only with a parent that resolves.
+            settings.platform_specific.modal =
+                dialog_settings.parent.is_some() || dialog_settings.foreign_parent.is_some();
             settings.platform_specific.parent = dialog_settings.parent;
-            settings.platform_specific.modal = dialog_settings.parent.is_some();
+            settings.platform_specific.foreign_parent = dialog_settings.foreign_parent;
         }
 
         let (window_id, window_command) = window::open(settings);
