@@ -44,7 +44,7 @@ use notify_debouncer_full::{DebouncedEvent, Debouncer, RecommendedCache, new_deb
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::Key as SlotMapKey;
 use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
@@ -766,6 +766,8 @@ pub struct App {
     // WMDE: cached disk usage (total bytes, free bytes) per drive path; refreshed on mount
     // changes instead of stat-ing on every render (and skips remote mounts to avoid UI hangs).
     wmde_disk_usage: HashMap<PathBuf, (u64, u64)>,
+    // WMDE: fixed local disks GIO does not list, refreshed with `wmde_disk_usage`.
+    wmde_local_disks: Vec<crate::local_disks::LocalDisk>,
     // WMDE: cached (path, total, free) for the CURRENT tab location via a single statvfs of
     // the real path - correct for /home and other filesystems the mounter never reports.
     // Refreshed on location change and after operations, not per render.
@@ -1879,25 +1881,10 @@ impl App {
         .into()
     }
 
-    // WMDE: recompute cached per-drive disk usage. Called on startup and on mount changes,
-    // NOT on every render. Remote mounts are skipped so a hung network mount can't freeze the UI.
+    // WMDE: recompute the fixed local disks and cached per-drive disk usage. Called on startup
+    // and on mount changes, NOT on every render.
     fn wmde_refresh_disk_usage(&mut self) {
-        self.wmde_disk_usage.clear();
-        let root = PathBuf::from("/");
-        if let Some(usage) = wmde_fs_usage(&root) {
-            self.wmde_disk_usage.insert(root, usage);
-        }
-        for (_key, items) in self.mounter_items.iter() {
-            for item in items.iter() {
-                if item.is_mounted()
-                    && !item.is_remote()
-                    && let Some(path) = item.path()
-                    && let Some(usage) = wmde_fs_usage(&path)
-                {
-                    self.wmde_disk_usage.insert(path, usage);
-                }
-            }
-        }
+        (self.wmde_local_disks, self.wmde_disk_usage) = wmde_scan_drives(&self.mounter_items);
     }
 
     // WMDE: statvfs the current tab's real path once, so the status bar shows the correct
@@ -2030,6 +2017,17 @@ impl App {
             PathBuf::from("/"),
             false,
         ));
+        // WMDE: fixed local disks right after the root, before removable ones, as Windows
+        // lists C:, D: and then a stick.
+        for disk in &self.wmde_local_disks {
+            drives.push((
+                disk.name.clone(),
+                sidebar::named("drive-harddisk"),
+                Location::Path(disk.mount_point.clone()),
+                disk.mount_point.clone(),
+                false,
+            ));
+        }
         for (_key, items) in self.mounter_items.iter() {
             for item in items.iter() {
                 if item.is_mounted() {
@@ -2067,28 +2065,26 @@ impl App {
                          location: Location,
                          path: PathBuf,
                          ejectable: bool| {
-            let fraction = self.wmde_disk_usage.get(&path).map(|(total, avail)| {
-                if *total > 0 {
-                    total.saturating_sub(*avail) as f32 / *total as f32
+            let usage = self.wmde_disk_usage.get(&path).copied();
+            let fraction = usage.map(|(total, avail)| {
+                if total > 0 {
+                    total.saturating_sub(avail) as f32 / total as f32
                 } else {
                     0.0
                 }
             });
             let selected = active_location == Some(&location);
-            sidebar::drop_row(
-                wmde_drive_entry(
-                    name,
-                    ic,
-                    location.clone(),
-                    path,
-                    selected,
-                    fraction,
-                    ejectable,
-                ),
-                SidebarDrop::Into(location),
-                hover,
-                &drops,
-            )
+            let entry = if ejectable {
+                wmde_drive_entry(name, ic, location.clone(), path, selected, fraction, true)
+            } else {
+                let tooltip_path = path.clone();
+                wmde_drive_tooltip(
+                    wmde_drive_entry(name, ic, location.clone(), path, selected, fraction, false),
+                    &tooltip_path,
+                    usage,
+                )
+            };
+            sidebar::drop_row(entry, SidebarDrop::Into(location), hover, &drops)
         };
 
         for (name, ic, location, path, ejectable) in drives {
@@ -3380,6 +3376,7 @@ impl Application for App {
             modifiers: Modifiers::empty(),
             mounter_items: FxHashMap::default(),
             wmde_disk_usage: HashMap::default(),
+            wmde_local_disks: Vec::new(),
             wmde_loc_disk: None,
             wmde_trash_empty: Trash::is_empty(),
             must_save_sort_names: false,
@@ -8578,6 +8575,63 @@ fn wmde_tab_style(focused: bool) -> theme::SegmentedButton {
             },
         }
     }))
+}
+
+// WMDE: the fixed local disks GIO does not list (`crate::local_disks`), and the disk usage
+// of the root, of them and of every local mount the mounters list. Remote mounts are skipped
+// so a hung network mount can't freeze the UI.
+pub(crate) fn wmde_scan_drives(
+    mounter_items: &FxHashMap<MounterKey, MounterItems>,
+) -> (
+    Vec<crate::local_disks::LocalDisk>,
+    HashMap<PathBuf, (u64, u64)>,
+) {
+    let mounted = || {
+        mounter_items
+            .values()
+            .flat_map(|items| items.iter())
+            .filter(|item| item.is_mounted())
+    };
+    let shown: HashSet<PathBuf> = mounted().filter_map(|item| item.path()).collect();
+    let local_disks = crate::local_disks::scan(&shown);
+    let paths = std::iter::once(PathBuf::from("/"))
+        .chain(local_disks.iter().map(|disk| disk.mount_point.clone()))
+        .chain(
+            mounted()
+                .filter(|item| !item.is_remote())
+                .filter_map(|item| item.path()),
+        );
+    let usage = paths
+        .filter_map(|path| wmde_fs_usage(&path).map(|usage| (path, usage)))
+        .collect();
+    (local_disks, usage)
+}
+
+// WMDE: the hint of a fixed drive row: where it is mounted and how much of it is free, worded
+// as Windows words it under This PC.
+pub(crate) fn wmde_drive_tooltip<M: 'static>(
+    row: Element<'static, M>,
+    path: &Path,
+    usage: Option<(u64, u64)>,
+) -> Element<'static, M> {
+    let mut lines: Vec<Element<'static, M>> =
+        vec![widget::text::body(path.display().to_string()).into()];
+    if let Some((total, avail)) = usage {
+        lines.push(
+            widget::text::body(fl!(
+                "drive-space",
+                free = crate::format_size(avail),
+                total = crate::format_size(total)
+            ))
+            .into(),
+        );
+    }
+    widget::tooltip(
+        row,
+        widget::column::with_children(lines),
+        widget::tooltip::Position::Right,
+    )
+    .into()
 }
 
 // WMDE: total and available bytes for the filesystem containing `path`, via statvfs.

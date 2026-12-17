@@ -32,7 +32,7 @@ use std::{fmt, fs};
 
 use crate::app::{
     Action, ContextPage, Message as AppMessage, PreviewItem, PreviewKind, REPLACE_BUTTON_ID,
-    wmde_fs_usage,
+    wmde_drive_tooltip, wmde_scan_drives,
 };
 use crate::config::{
     Config, DialogConfig, State, TIME_CONFIG_ID, ThumbCfg, TimeConfig, TypeToSearch,
@@ -569,6 +569,7 @@ struct App {
     // WMDE: cached disk usage (total bytes, free bytes) per drive path, exactly as the main
     // window does it - refreshed on mount changes, never stat-ed from a render.
     wmde_disk_usage: HashMap<PathBuf, (u64, u64)>,
+    wmde_local_disks: Vec<crate::local_disks::LocalDisk>,
     result_opt: Option<DialogResult>,
     search_id: widget::Id,
     tab: Tab,
@@ -1015,25 +1016,10 @@ impl App {
         }
     }
 
-    // WMDE: recompute cached per-drive disk usage. Called on startup and on mount changes,
-    // NOT on every render. Remote mounts are skipped so a hung network mount can't freeze the UI.
+    // WMDE: recompute the fixed local disks and cached per-drive disk usage. Called on startup
+    // and on mount changes, NOT on every render.
     fn wmde_refresh_disk_usage(&mut self) {
-        self.wmde_disk_usage.clear();
-        let root = PathBuf::from("/");
-        if let Some(usage) = wmde_fs_usage(&root) {
-            self.wmde_disk_usage.insert(root, usage);
-        }
-        for (_key, items) in self.mounter_items.iter() {
-            for item in items.iter() {
-                if item.is_mounted()
-                    && !item.is_remote()
-                    && let Some(path) = item.path()
-                    && let Some(usage) = wmde_fs_usage(&path)
-                {
-                    self.wmde_disk_usage.insert(path, usage);
-                }
-            }
-        }
+        (self.wmde_local_disks, self.wmde_disk_usage) = wmde_scan_drives(&self.mounter_items);
     }
 
     // WMDE: the same grouped sidebar the main window draws (see src/sidebar.rs). Two rows the
@@ -1097,6 +1083,15 @@ impl App {
             PathBuf::from("/"),
             false,
         )];
+        for disk in &self.wmde_local_disks {
+            drives.push((
+                sidebar::named("drive-harddisk"),
+                disk.name.clone(),
+                Location::Path(disk.mount_point.clone()),
+                disk.mount_point.clone(),
+                false,
+            ));
+        }
         let mut shares = Vec::new();
         for (_key, items) in self.mounter_items.iter() {
             for item in items.iter() {
@@ -1124,13 +1119,15 @@ impl App {
         }
 
         let drive_row = |ic, name, target: Location, path: PathBuf, ejectable: bool| {
-            sidebar::drive(
+            let usage = self.wmde_disk_usage.get(&path).copied();
+            let tooltip_path = path.clone();
+            let row = sidebar::drive(
                 ic,
                 name,
                 *location == target,
-                self.wmde_disk_usage.get(&path).map(|(total, avail)| {
-                    if *total > 0 {
-                        total.saturating_sub(*avail) as f32 / *total as f32
+                usage.map(|(total, avail)| {
+                    if total > 0 {
+                        total.saturating_sub(avail) as f32 / total as f32
                     } else {
                         0.0
                     }
@@ -1138,7 +1135,12 @@ impl App {
                 Message::TabMessage(tab::Message::Location(target)),
                 None,
                 ejectable.then(|| (Message::WmdeEject(path), fl!("eject"))),
-            )
+            );
+            if ejectable {
+                row
+            } else {
+                wmde_drive_tooltip(row, &tooltip_path, usage)
+            }
         };
 
         col = col.push(sidebar::header(fl!("devices")));
@@ -1354,6 +1356,7 @@ impl Application for App {
             mounter_items,
             nav_model: segmented_button::ModelBuilder::default().build(),
             wmde_disk_usage: HashMap::default(),
+            wmde_local_disks: Vec::new(),
             result_opt: None,
             search_id: widget::Id::new("Dialog File Search"),
             tab,

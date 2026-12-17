@@ -25,6 +25,7 @@ pub mod dialog;
 pub mod format_time;
 pub mod item;
 mod key_bind;
+mod local_disks;
 mod localize;
 pub mod location;
 mod menu;

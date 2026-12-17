@@ -6,6 +6,8 @@ filesystem = Файлова система
 home = Домівка
 # Sidebar group headers
 devices = Пристрої
+# Hint of a fixed drive row, under its mount point
+drive-space = { $free } вільно з { $total }
 browse-network = Огляд мережі
 trash = Смітник
 recents = Нещодавні

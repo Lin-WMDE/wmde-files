@@ -482,6 +482,51 @@ enum Event {
     TrashChanged,
 }
 
+/// WMDE: rescan on any change of the kernel's mount table. The volume monitor stays silent
+/// about mounts GIO does not list, the fixed local disks of the sidebar among them
+/// (`crate::local_disks`). The kernel flags /proc/self/mountinfo with POLLPRI on every change
+/// and re-arms on the next poll; rescans are spaced out so a burst of container mounts makes
+/// a few, not hundreds.
+fn watch_mount_table(event_tx: std::sync::Weak<crate::channel::Sender<Event>>) {
+    use std::os::fd::AsRawFd;
+    let file = match std::fs::File::open("/proc/self/mountinfo") {
+        Ok(file) => file,
+        Err(err) => {
+            log::warn!("failed to watch /proc/self/mountinfo: {err}");
+            return;
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name("mountinfo-watch".to_string())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            loop {
+                let mut poll_fd = libc::pollfd {
+                    fd: file.as_raw_fd(),
+                    events: libc::POLLPRI,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut poll_fd, 1, -1) } < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    log::warn!("failed to poll /proc/self/mountinfo: {err}");
+                    return;
+                }
+                let Some(event_tx) = event_tx.upgrade() else {
+                    return;
+                };
+                event_tx.send(Event::Changed);
+                drop(event_tx);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
+    if let Err(err) = spawned {
+        log::warn!("failed to start the mount table watch: {err}");
+    }
+}
+
 #[derive(Clone, Debug)]
 enum ItemKind {
     Mount,
@@ -544,6 +589,7 @@ impl Gvfs {
         let (command_tx, mut command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = crate::channel::channel();
         let event_tx = Arc::new(event_tx);
+        watch_mount_table(Arc::downgrade(&event_tx));
         std::thread::spawn(move || {
             let main_loop = glib::MainLoop::new(None, false);
             main_loop.context().spawn_local(async move {

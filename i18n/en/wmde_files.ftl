@@ -10,6 +10,8 @@ home = Home
 networks = Network
 # Sidebar group headers
 devices = Devices
+# Hint of a fixed drive row, under its mount point
+drive-space = { $free } free of { $total }
 browse-network = Browse network
 notification-in-progress = File operations are in progress
 trash = Trash
