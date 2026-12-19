@@ -2894,9 +2894,19 @@ impl Tab {
                 .into()
         };
 
+        // WMDE: the network list names the kind and the address of a device; the address
+        // does not sort.
+        let network_root =
+            matches!(&self.location, Location::Network(uri, ..) if uri == NETWORK_ROOT);
         let heading_row = widget::row::with_children([
             heading_item(fl!("name"), Length::Fill, HeadingOptions::Name),
-            if self.location.is_trash() {
+            if network_root {
+                heading_item(
+                    fl!("type-heading"),
+                    Length::Fixed(modified_width),
+                    HeadingOptions::Type,
+                )
+            } else if self.location.is_trash() {
                 heading_item(
                     fl!("trashed-on"),
                     Length::Fixed(modified_width),
@@ -2909,7 +2919,13 @@ impl Tab {
                     HeadingOptions::Modified,
                 )
             },
-            heading_item(fl!("size"), Length::Fixed(size_width), HeadingOptions::Size),
+            if network_root {
+                widget::text::heading(fl!("address"))
+                    .width(Length::Fixed(size_width))
+                    .into()
+            } else {
+                heading_item(fl!("size"), Length::Fixed(size_width), HeadingOptions::Size)
+            },
         ])
         .align_y(Alignment::Center)
         .height(Length::Fixed((space_m + 4).into()))
@@ -3889,6 +3905,9 @@ impl Tab {
                             Some(mtime) => self.format_time(mtime).to_string(),
                             None => String::new(),
                         },
+                        // WMDE: the network list puts the kind of a device in this column.
+                        #[cfg(feature = "gvfs")]
+                        ItemMetadata::NetworkDevice(device) => device.kind.label(),
                         _ => String::new(),
                     };
 
@@ -3913,9 +3932,9 @@ impl Tab {
                         },
                         ItemMetadata::SimpleDir { entries } => fl!("item-count", items = entries),
                         ItemMetadata::SimpleFile { size } => format_size(*size),
-                        // WMDE: a device has no size; the network list shows its kind instead.
+                        // WMDE: ... and its address in this one.
                         #[cfg(feature = "gvfs")]
-                        ItemMetadata::NetworkDevice(_) => String::new(),
+                        ItemMetadata::NetworkDevice(device) => device.addr.clone(),
                         #[cfg(feature = "gvfs")]
                         ItemMetadata::GvfsPath {
                             size_opt,
