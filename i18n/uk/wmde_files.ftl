@@ -266,6 +266,7 @@ favorite-path-error-description =
     Вилучити з бічної панелі?
 keep = Залишити
 add-network-drive = Додати мережевий диск
+recent-servers = Нещодавні сервери
 connect = Зʼєднати
 connect-anonymously = Зʼєднатись анонімно
 connecting = Зʼєднання…

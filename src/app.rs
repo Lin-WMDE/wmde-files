@@ -5,7 +5,7 @@ use crate::scan::has_recents;
 use crate::trash::TrashItem;
 use cosmic::app::{self, Chrome, Core, Task, WindowPreset, context_drawer};
 use cosmic::core::Auto;
-use cosmic::cosmic_config::{self, ConfigSet};
+use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
 use cosmic::iced::clipboard::dnd::DndAction;
 use cosmic::iced::core::SmolStr;
 use cosmic::iced::core::widget::operation::focusable::unfocus;
@@ -427,6 +427,8 @@ pub enum Message {
         location: Location,
     },
     NetworkDriveSubmit,
+    /// WMDE: connect to a server from the recent servers of the panel.
+    NetworkDriveRecent(String),
     NetworkResult(MounterKey, String, Result<bool, String>),
     // WMDE: a background network:/// device discovery finished; re-scan any network:/// tab.
     NetworkDiscoveryUpdated,
@@ -2303,9 +2305,39 @@ impl App {
         Task::none()
     }
 
+    /// WMDE: the recent servers as stored. Each window is a process of its own, and another
+    /// one may have connected to a server since this one read the state.
+    fn reload_recent_servers(&mut self) {
+        if let Some(state_handler) = self.state_handler.as_ref() {
+            match state_handler.get::<Vec<String>>("recent_servers") {
+                Ok(servers) => self.state.recent_servers = servers,
+                // Nothing stored yet before the first connection.
+                Err(err) => log::debug!("no recent servers loaded: {err:?}"),
+            }
+        }
+    }
+
+    /// WMDE: puts a server connected from the panel first among its recent servers.
+    fn remember_server(&mut self, address: &str) {
+        let Some(entry) = crate::config::recent_server_entry(address) else {
+            return;
+        };
+        self.reload_recent_servers();
+        crate::config::push_recent_server(&mut self.state.recent_servers, entry);
+        if let Some(state_handler) = self.state_handler.as_ref()
+            && let Err(err) =
+                state_handler.set::<&Vec<String>>("recent_servers", &self.state.recent_servers)
+        {
+            log::warn!("failed to save recent servers: {err:?}");
+        }
+    }
+
     fn network_drive(&self) -> Element<'_, Message> {
         let cosmic_theme::Spacing {
-            space_xxs, space_m, ..
+            space_xxs,
+            space_xs,
+            space_m,
+            ..
         } = theme::spacing();
         let mut table = widget::column::with_capacity(8);
         for (i, line) in fl!("network-drive-schemes").lines().enumerate() {
@@ -2326,12 +2358,30 @@ impl App {
                 table = table.push(widget::divider::horizontal::light());
             }
         }
-        widget::column::with_children([
-            widget::text::body(fl!("network-drive-description")).into(),
-            table.into(),
-        ])
-        .spacing(space_m)
-        .into()
+        // WMDE: the recent servers lead the panel; a click connects, unless a connection is
+        // already under way.
+        let mut column = widget::column::with_capacity(3).spacing(space_m);
+        if !self.state.recent_servers.is_empty() {
+            let connecting = self.network_drive_connecting.is_some();
+            let mut recent = widget::column::with_capacity(self.state.recent_servers.len() + 1)
+                .push(widget::text::heading(fl!("recent-servers")));
+            for server in &self.state.recent_servers {
+                recent = recent.push(
+                    widget::button::custom(widget::text::body(server.clone()).width(Length::Fill))
+                        .class(theme::Button::ListItem([2.0; 4]))
+                        .width(Length::Fill)
+                        .padding([space_xxs, space_xs])
+                        .on_press_maybe(
+                            (!connecting).then(|| Message::NetworkDriveRecent(server.clone())),
+                        ),
+                );
+            }
+            column = column.push(recent);
+        }
+        column
+            .push(widget::text::body(fl!("network-drive-description")))
+            .push(table)
+            .into()
     }
 
     fn desktop_view_options(&self) -> Element<'_, Message> {
@@ -4476,17 +4526,28 @@ impl Application for App {
                     self.network_drive_input
                 );
             }
+            Message::NetworkDriveRecent(address) => {
+                if self.network_drive_connecting.is_none() {
+                    self.network_drive_input = address;
+                    return self.update(Message::NetworkDriveSubmit);
+                }
+            }
             Message::NetworkResult(mounter_key, uri, res) => {
-                if self
+                // WMDE: only a connection made from the panel goes into its recent servers, not
+                // a share mounted on the way while browsing.
+                let from_panel = self
                     .network_drive_connecting
                     .as_ref()
-                    .is_some_and(|(m, u)| *m == mounter_key && *u == uri)
-                {
+                    .is_some_and(|(m, u)| *m == mounter_key && *u == uri);
+                if from_panel {
                     self.network_drive_connecting = None;
                 }
                 match res {
                     Ok(true) => {
                         log::info!("connected to {uri:?}");
+                        if from_panel {
+                            self.remember_server(&uri);
+                        }
                         if matches!(self.context_page, ContextPage::NetworkDrive) {
                             self.set_show_context(false);
                         }
@@ -5429,6 +5490,7 @@ impl Application for App {
                             commands.push(self.update(action.message(Some(entity))));
                         }
                         tab::Command::AddNetworkDrive => {
+                            self.reload_recent_servers();
                             self.context_page = ContextPage::NetworkDrive;
                             self.set_show_context(true);
                         }

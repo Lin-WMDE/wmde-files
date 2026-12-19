@@ -158,6 +158,42 @@ pub enum TypeToSearch {
 pub struct State {
     pub sort_names: FxOrderMap<String, (HeadingOptions, bool)>,
     pub dialog_sort_name: (HeadingOptions, bool),
+    /// WMDE: servers connected from the "add network drive" panel, newest first, at most
+    /// `RECENT_SERVERS_MAX`. Written by `push_recent_server`, never with a password.
+    pub recent_servers: Vec<String>,
+}
+
+/// WMDE: how many recent servers the "add network drive" panel keeps.
+pub const RECENT_SERVERS_MAX: usize = 10;
+
+/// WMDE: an address as it goes into the recent servers: trimmed and without a password. An
+/// address whose password cannot be told apart from the rest is not kept at all.
+pub fn recent_server_entry(address: &str) -> Option<String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    // Without "://" there is no authority to find a password in: `user:secret@host` parses as
+    // a URL of the scheme "user".
+    if !address.contains("://") {
+        return (!address.contains('@')).then(|| address.to_string());
+    }
+    match url::Url::parse(address) {
+        Ok(mut url) if url.password().is_some() => {
+            url.set_password(None).ok()?;
+            Some(url.to_string())
+        }
+        Ok(_) => Some(address.to_string()),
+        Err(_) => (!address.contains('@')).then(|| address.to_string()),
+    }
+}
+
+/// WMDE: puts an address first among the recent servers, dropping its older copy and the
+/// oldest entries past `RECENT_SERVERS_MAX`.
+pub fn push_recent_server(servers: &mut Vec<String>, address: String) {
+    servers.retain(|server| *server != address);
+    servers.insert(0, address);
+    servers.truncate(RECENT_SERVERS_MAX);
 }
 
 impl Default for State {
@@ -170,6 +206,7 @@ impl Default for State {
                 )
             })),
             dialog_sort_name: (HeadingOptions::Modified, false),
+            recent_servers: Vec::new(),
         }
     }
 }
@@ -446,6 +483,38 @@ pub struct TimeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_server_entry_drops_the_password() {
+        assert_eq!(
+            recent_server_entry(" smb://user:secret@host/share "),
+            Some("smb://user@host/share".to_string())
+        );
+        assert_eq!(
+            recent_server_entry("sftp://user@host/"),
+            Some("sftp://user@host/".to_string())
+        );
+        assert_eq!(
+            recent_server_entry("172.17.6.2"),
+            Some("172.17.6.2".to_string())
+        );
+        // Not a URL, so the password cannot be cut out: the address is not kept.
+        assert_eq!(recent_server_entry("user:secret@host"), None);
+        assert_eq!(recent_server_entry("   "), None);
+    }
+
+    #[test]
+    fn push_recent_server_puts_newest_first_without_duplicates() {
+        let mut servers = vec!["smb://a/".to_string(), "smb://b/".to_string()];
+        push_recent_server(&mut servers, "smb://b/".to_string());
+        assert_eq!(servers, ["smb://b/", "smb://a/"]);
+        for i in 0..RECENT_SERVERS_MAX {
+            push_recent_server(&mut servers, format!("smb://host{i}/"));
+        }
+        assert_eq!(servers.len(), RECENT_SERVERS_MAX);
+        assert_eq!(servers[0], format!("smb://host{}/", RECENT_SERVERS_MAX - 1));
+        assert!(!servers.contains(&"smb://a/".to_string()));
+    }
 
     #[test]
     fn favorite_with_label_converts_path_to_named() {

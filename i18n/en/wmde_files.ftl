@@ -181,6 +181,7 @@ support = Support
 
 ## Add Network Drive
 add-network-drive = Add network drive
+recent-servers = Recent servers
 connect = Connect
 connect-anonymously = Connect anonymously
 connecting = Connecting...
