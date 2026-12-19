@@ -249,8 +249,11 @@ fn hidden_attribute(metadata: &Metadata) -> bool {
 
 #[cfg(feature = "gvfs")]
 pub fn item_from_gvfs_info(path: PathBuf, file_info: gio::FileInfo, sizes: IconSizes) -> Item {
+    // WMDE: `standard::name` is a byte string; `attribute_as_string` would show a Cyrillic
+    // name as `\xNN` escapes.
     let file_name = file_info
-        .attribute_as_string(gio::FILE_ATTRIBUTE_STANDARD_NAME)
+        .attribute_file_path(gio::FILE_ATTRIBUTE_STANDARD_NAME)
+        .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mtime = file_info.attribute_uint64(gio::FILE_ATTRIBUTE_TIME_MODIFIED);
     let mut is_desktop = false;
@@ -315,7 +318,7 @@ pub fn item_from_gvfs_info(path: PathBuf, file_info: gio::FileInfo, sizes: IconS
     let hidden = file_name.starts_with('.');
 
     Item {
-        name: file_name.into(),
+        name: file_name,
         display_name,
         is_mount_point: false,
         metadata: ItemMetadata::GvfsPath {

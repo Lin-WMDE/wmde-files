@@ -16,7 +16,8 @@ icu = { version = "2.4.0", features = ["compiled_data"] }
 cctk = { git = "https://github.com/pop-os/cosmic-protocols", package = "cosmic-client-toolkit", optional = true }
 cosmic-mime-apps = { git = "https://github.com/pop-os/cosmic-mime-apps.git", optional = true }
 dirs = "7.0.0"
-gio = { version = "0.22", optional = true }
+# WMDE: v2_78 for FileInfo::attribute_file_path - byte-string attributes as raw bytes.
+gio = { version = "0.22", features = ["v2_78"], optional = true }
 glib = { version = "0.22", optional = true }
 glob = "0.3"
 ignore = "0.4"

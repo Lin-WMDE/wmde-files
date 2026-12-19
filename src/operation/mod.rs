@@ -829,10 +829,28 @@ impl Operation {
 
                     paths.push(item.original_path.clone());
 
+                    // WMDE: the error names the item and the folder it goes back to.
+                    let name = item.name.to_string_lossy().into_owned();
+                    let folder = item
+                        .original_path
+                        .parent()
+                        .map(|parent| parent.display().to_string())
+                        .unwrap_or_default();
+
                     compio::runtime::spawn_blocking(|| Trash::restore(item))
                         .await
                         .map_err(wrap_compio_spawn_error)?
-                        .map_err(|e| OperationError::from_err(e, &controller))?;
+                        .map_err(|error| {
+                            OperationError::from_err(
+                                fl!(
+                                    "restore-failed",
+                                    name = name,
+                                    folder = folder,
+                                    error = error
+                                ),
+                                &controller,
+                            )
+                        })?;
                 }
                 Ok(OperationSelection {
                     ignored: Vec::new(),

@@ -135,13 +135,14 @@ restoring =
     Відновлення { $items } { $items ->
         [one] елемента
        *[other] елементів
-    } з { trash } ({ $progress })...
+    } зі смітника ({ $progress })...
 restored =
     Відновлено { $items } { $items ->
         [one] елемент
         [few] елементи
        *[other] елементів
-    } з { trash }
+    } зі смітника
+restore-failed = Не вдалося відновити «{ $name }» до «{ $folder }»: { $error }
 unknown-folder = невідома тека
 
 ## Open with

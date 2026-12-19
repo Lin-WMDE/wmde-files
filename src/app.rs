@@ -3211,6 +3211,15 @@ fn wmde_operation_rate_text(state: Option<&RateState>, counts: Counts) -> Option
     })
 }
 
+/// WMDE: the body of the "operation failed" dialog - the line the operations window shows for
+/// the operation, then the error.
+fn wmde_failed_operation_text(operation: &Operation, controller: &Controller, err: &str) -> String {
+    format!(
+        "{}\n{err}",
+        operation.pending_text(controller.progress(), controller.state())
+    )
+}
+
 /// WMDE: "24 of 42 items (1.2 GB)". The volume is dropped when the operation never knew it.
 fn wmde_operation_items_text(counts: Counts) -> Option<String> {
     if counts.items_total == 0 {
@@ -6561,13 +6570,13 @@ impl Application for App {
                 ),
             DialogPage::FailedOperation(id) => {
                 //TODO: try next dialog page (making sure index is used by Dialog messages)?
-                let (operation, _, err) = self.failed_operations.get(id)?;
+                let (operation, controller, err) = self.failed_operations.get(id)?;
 
-                //TODO: nice description of error
-                // WMDE: localized title.
+                // WMDE: localized title; the body says what was being done and why it failed,
+                // as the operations window does, not a debug dump of the operation.
                 widget::dialog()
                     .title(fl!("failed-operation"))
-                    .body(format!("{operation:#?}\n{err}"))
+                    .body(wmde_failed_operation_text(operation, controller, err))
                     .icon(icon::from_name("dialog-error").size(64))
                     //TODO: retry action
                     .primary_action(
@@ -6578,12 +6587,13 @@ impl Application for App {
                 let errors: Vec<String> = ids
                     .iter()
                     .filter_map(|id| match self.failed_operations.get(id) {
-                        Some((operation, _, err)) => Some(format!("{operation:#?}\n{err}")),
+                        Some((operation, controller, err)) => {
+                            Some(wmde_failed_operation_text(operation, controller, err))
+                        }
                         _ => None,
                     })
                     .collect();
 
-                //TODO: nice description of error
                 // WMDE: localized title.
                 widget::dialog()
                     .title(fl!("failed-operations"))

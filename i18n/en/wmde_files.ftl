@@ -308,6 +308,7 @@ restored = Restored {$items} {$items ->
         [one] item
         *[other] items
     } from {trash}
+restore-failed = Could not restore "{$name}" to "{$folder}": {$error}
 unknown-folder = unknown folder
 
 ## Open with

@@ -227,9 +227,10 @@ impl TrashExt for Trash {
                 }
             };
 
-            let Some(original_path) = info
-                .attribute_as_string(gio::FILE_ATTRIBUTE_TRASH_ORIG_PATH)
-                .map(PathBuf::from)
+            // WMDE: `trash::orig-path` is a byte string. `attribute_as_string` escapes every
+            // non-ASCII byte as `\xNN`, so a Cyrillic path became a name of escapes and
+            // "Restore" aimed at a folder that does not exist; the path comes as raw bytes.
+            let Some(original_path) = info.attribute_file_path(gio::FILE_ATTRIBUTE_TRASH_ORIG_PATH)
             else {
                 log::error!(
                     "trash item {} does not have {} attribute",
