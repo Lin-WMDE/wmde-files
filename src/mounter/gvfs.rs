@@ -776,6 +776,12 @@ impl Gvfs {
                                         Ok(()) => {
                                             _ = result_tx.send(Ok(()));
                                             Ok(true)},
+                                        // WMDE: a server that is connected already, picked
+                                        // again from the recent servers, is connected.
+                                        Err(err) if err.matches(gio::IOErrorEnum::AlreadyMounted) => {
+                                            _ = result_tx.send(Ok(()));
+                                            Ok(true)
+                                        }
                                         Err(err) => {
                                             _ = result_tx.send(Err(anyhow::anyhow!("{err:?}")));
                                             match err.kind::<gio::IOErrorEnum>() {
