@@ -518,6 +518,8 @@ pub enum Message {
     WmdeOpenInBackgroundTab(Location),
     // WMDE: eject/unmount the drive at this path (sidebar eject button)
     WmdeEject(PathBuf),
+    /// WMDE: mount an unmounted volume picked in the sidebar.
+    WmdeMount(MounterKey, MounterItem),
     TabRescan(
         Entity,
         Location,
@@ -2068,33 +2070,38 @@ impl App {
                 false,
             ));
         }
-        for (_key, items) in self.mounter_items.iter() {
+        // WMDE: volumes nothing has mounted - an internal partition, an encrypted stick, any
+        // stick while automount is off - are listed too, as "This PC" lists every drive.
+        let mut unmounted = Vec::new();
+        for (key, items) in self.mounter_items.iter() {
             for item in items.iter() {
-                if item.is_mounted() {
-                    if let Some(path) = item.path() {
-                        let remote = item.is_remote();
-                        // WMDE: browse network mounts as their smb:// URI (GNOME/Nautilus
-                        // model) so the address stays smb://... and never shows the
-                        // /run/user/N/gvfs FUSE path. The fuse path is still carried for file
-                        // operations, the disk-usage bar and eject.
-                        let location = if remote {
-                            Location::Network(item.uri(), item.name(), Some(path.clone()))
+                if !item.is_mounted() {
+                    if !item.is_remote() {
+                        unmounted.push((*key, item.clone()));
+                    }
+                } else if let Some(path) = item.path() {
+                    let remote = item.is_remote();
+                    // WMDE: browse network mounts as their smb:// URI (GNOME/Nautilus
+                    // model) so the address stays smb://... and never shows the
+                    // /run/user/N/gvfs FUSE path. The fuse path is still carried for file
+                    // operations, the disk-usage bar and eject.
+                    let location = if remote {
+                        Location::Network(item.uri(), item.name(), Some(path.clone()))
+                    } else {
+                        Location::Path(path.clone())
+                    };
+                    let ic = item.icon(false).unwrap_or_else(|| {
+                        sidebar::named(if remote {
+                            "folder-remote"
                         } else {
-                            Location::Path(path.clone())
-                        };
-                        let ic = item.icon(false).unwrap_or_else(|| {
-                            sidebar::named(if remote {
-                                "folder-remote"
-                            } else {
-                                "drive-harddisk"
-                            })
-                        });
-                        let entry = (item.name(), ic, location, path, true);
-                        if remote {
-                            shares.push(entry);
-                        } else {
-                            drives.push(entry);
-                        }
+                            "drive-harddisk"
+                        })
+                    });
+                    let entry = (item.name(), ic, location, path, true);
+                    if remote {
+                        shares.push(entry);
+                    } else {
+                        drives.push(entry);
                     }
                 }
             }
@@ -2129,6 +2136,22 @@ impl App {
 
         for (name, ic, location, path, ejectable) in drives {
             col = col.push(drive_row(name, ic, location, path, ejectable));
+        }
+        // WMDE: an unmounted volume has no usage bar and no eject; a click mounts it, and the
+        // mount result opens it (`Message::MountResult`).
+        for (key, item) in unmounted {
+            let ic = item
+                .icon(false)
+                .unwrap_or_else(|| sidebar::named("drive-harddisk"));
+            col = col.push(sidebar::drive(
+                ic,
+                item.name(),
+                false,
+                None,
+                Message::WmdeMount(key, item),
+                None,
+                None,
+            ));
         }
 
         // WMDE: permanent "Network" group (like Windows Explorer). "Browse network" opens
@@ -6561,6 +6584,11 @@ impl Application for App {
                             }
                         }
                     }
+                }
+            }
+            Message::WmdeMount(key, item) => {
+                if let Some(mounter) = MOUNTERS.get(&key) {
+                    return mounter.mount(item).map(|()| cosmic::action::none());
                 }
             }
             Message::WmdeEject(path) => {

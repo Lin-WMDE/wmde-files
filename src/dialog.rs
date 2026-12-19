@@ -41,7 +41,9 @@ use crate::item::{Item, ItemMetadata, folder_icon_symbolic};
 use crate::key_bind::key_binds;
 use crate::localize::LANGUAGE_SORTER;
 use crate::location::{Location, SearchLocation};
-use crate::mounter::{MOUNTERS, MounterItem, MounterItems, MounterKey, MounterMessage};
+use crate::mounter::{
+    MOUNTERS, MounterAuth, MounterItem, MounterItems, MounterKey, MounterMessage,
+};
 use crate::tab::{self, HeadingOptions, Tab};
 use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
 use crate::{fl, home_dir, menu, mime_icon};
@@ -468,6 +470,10 @@ enum DialogPage {
     Replace { filename: String },
     // WMDE: the name typed in the open dialog leads nowhere.
     WmdeNotFound { name: String },
+    // WMDE: a volume picked in the sidebar asks for a password (an encrypted stick).
+    WmdeMountAuth(MounterAuth, tokio::sync::mpsc::Sender<MounterAuth>),
+    // WMDE: a volume picked in the sidebar could not be mounted.
+    WmdeMountError { error: String },
 }
 
 #[derive(Clone, Debug)]
@@ -520,6 +526,11 @@ enum Message {
     ToggleShowHidden,
     // WMDE: unmount the drive whose FUSE path this is, from the sidebar's eject button.
     WmdeEject(PathBuf),
+    // WMDE: mount an unmounted volume picked in the sidebar; its result and its password
+    // request come back from the mounter.
+    WmdeMount(MounterKey, MounterItem),
+    WmdeMountAuth(MounterAuth, tokio::sync::mpsc::Sender<MounterAuth>),
+    WmdeMountResult(MounterItem, Result<bool, String>),
     ZoomDefault,
     ZoomIn,
     ZoomOut,
@@ -727,6 +738,76 @@ impl App {
                 Some(widget::button::focus(WMDE_NOT_FOUND_BUTTON_ID.clone()))
             }
         }
+    }
+
+    /// WMDE: the password a volume asks for when it is mounted from the sidebar, the same
+    /// fields the file manager asks for: user name and domain when wanted, and the password.
+    fn wmde_mount_auth_view<'a>(
+        &'a self,
+        auth: &'a MounterAuth,
+        auth_tx: &'a tokio::sync::mpsc::Sender<MounterAuth>,
+    ) -> widget::Dialog<'a, Message> {
+        let cosmic_theme::Spacing { space_s, .. } = theme::spacing();
+        let update = move |auth: MounterAuth| {
+            Message::DialogUpdate(DialogPage::WmdeMountAuth(auth, auth_tx.clone()))
+        };
+        let mut controls = widget::column::with_capacity(3).spacing(space_s);
+        let mut focus_id = Some(self.dialog_text_input.clone());
+        if let Some(username) = &auth.username_opt {
+            let mut input = widget::text_input(fl!("username"), username)
+                .on_input(move |value| {
+                    update(MounterAuth {
+                        username_opt: Some(value),
+                        ..auth.clone()
+                    })
+                })
+                .on_submit(|_| Message::DialogComplete);
+            if let Some(id) = focus_id.take() {
+                input = input.id(id);
+            }
+            controls = controls.push(input);
+        }
+        if let Some(domain) = &auth.domain_opt {
+            let mut input = widget::text_input(fl!("domain"), domain)
+                .on_input(move |value| {
+                    update(MounterAuth {
+                        domain_opt: Some(value),
+                        ..auth.clone()
+                    })
+                })
+                .on_submit(|_| Message::DialogComplete);
+            if let Some(id) = focus_id.take() {
+                input = input.id(id);
+            }
+            controls = controls.push(input);
+        }
+        if let Some(password) = &auth.password_opt {
+            let mut input = widget::secure_input(fl!("password"), password, None, true)
+                .on_input(move |value| {
+                    update(MounterAuth {
+                        password_opt: Some(value),
+                        ..auth.clone()
+                    })
+                })
+                .on_submit(|_| Message::DialogComplete);
+            if let Some(id) = focus_id.take() {
+                input = input.id(id);
+            }
+            controls = controls.push(input);
+        }
+        let mut parts = auth.message.splitn(2, '\n');
+        let title = parts.next().unwrap_or_default();
+        let body = parts.next().unwrap_or_default();
+        widget::dialog()
+            .title(title)
+            .body(body)
+            .control(controls)
+            .primary_action(
+                widget::button::suggested(fl!("connect")).on_press(Message::DialogComplete),
+            )
+            .secondary_action(
+                widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+            )
     }
 
     fn button_view(&self) -> Element<'_, Message> {
@@ -1119,8 +1200,13 @@ impl App {
             ));
         }
         let mut shares = Vec::new();
-        for (_key, items) in self.mounter_items.iter() {
+        // WMDE: unmounted volumes are listed as in the main window; a click mounts them.
+        let mut unmounted = Vec::new();
+        for (key, items) in self.mounter_items.iter() {
             for item in items.iter() {
+                if !item.is_mounted() && !item.is_remote() {
+                    unmounted.push((*key, item.clone()));
+                }
                 if item.is_mounted()
                     && let Some(path) = item.path()
                 {
@@ -1172,6 +1258,20 @@ impl App {
         col = col.push(sidebar::header(fl!("devices")));
         for (ic, name, target, path, ejectable) in drives {
             col = col.push(drive_row(ic, name, target, path, ejectable));
+        }
+        for (key, item) in unmounted {
+            let ic = item
+                .icon(false)
+                .unwrap_or_else(|| sidebar::named("drive-harddisk"));
+            col = col.push(sidebar::drive(
+                ic,
+                item.name(),
+                false,
+                None,
+                Message::WmdeMount(key, item),
+                None,
+                None,
+            ));
         }
         if !shares.is_empty() {
             col = col.push(sidebar::header(fl!("networks")));
@@ -1519,6 +1619,14 @@ impl Application for App {
                         .on_press(Message::DialogCancel)
                         .id(WMDE_NOT_FOUND_BUTTON_ID.clone()),
                 ),
+            DialogPage::WmdeMountError { error } => widget::dialog()
+                .title(fl!("mount-error"))
+                .icon(widget::icon::from_name("dialog-error").size(64))
+                .body(error.as_str())
+                .primary_action(
+                    widget::button::suggested(fl!("wmde-ok")).on_press(Message::DialogCancel),
+                ),
+            DialogPage::WmdeMountAuth(auth, auth_tx) => self.wmde_mount_auth_view(auth, auth_tx),
         };
 
         Some(dialog.into())
@@ -1740,7 +1848,14 @@ impl Application for App {
                         DialogPage::Replace { .. } => {
                             return self.update(Message::Save(true));
                         }
-                        DialogPage::WmdeNotFound { .. } => {}
+                        DialogPage::WmdeNotFound { .. } | DialogPage::WmdeMountError { .. } => {}
+                        DialogPage::WmdeMountAuth(auth, auth_tx) => {
+                            return Task::future(async move {
+                                // The mount gave up waiting if the receiver is gone.
+                                _ = auth_tx.send(auth).await;
+                                cosmic::action::none()
+                            });
+                        }
                     }
                 }
             }
@@ -2264,6 +2379,32 @@ impl Application for App {
                 self.flags.config.tab.military_time = time_config.military_time;
                 return self.update_config();
             }
+            Message::WmdeMount(key, item) => {
+                if let Some(mounter) = MOUNTERS.get(&key) {
+                    return mounter.mount(item).map(|()| cosmic::action::none());
+                }
+            }
+            Message::WmdeMountAuth(auth, auth_tx) => {
+                self.dialog_pages
+                    .push_back(DialogPage::WmdeMountAuth(auth, auth_tx));
+                return widget::text_input::focus(self.dialog_text_input.clone());
+            }
+            Message::WmdeMountResult(item, res) => match res {
+                Ok(true) => {
+                    if let Some(path) = item.path() {
+                        return self.update(Message::TabMessage(tab::Message::Location(
+                            Location::Path(path),
+                        )));
+                    }
+                }
+                // A cancelled password: nothing to say.
+                Ok(false) => {}
+                Err(error) => {
+                    log::warn!("failed to mount {item:?}: {error}");
+                    self.dialog_pages
+                        .push_back(DialogPage::WmdeMountError { error });
+                }
+            },
             Message::WmdeEject(path) => {
                 #[cfg(feature = "gvfs")]
                 {
@@ -2501,11 +2642,19 @@ impl Application for App {
                 .subscription()
                 .with(*key)
                 .map(|(key, mounter_message)| {
-                    if let MounterMessage::Items(items) = mounter_message {
-                        Message::MounterItems(key, items)
-                    } else {
-                        log::warn!("{mounter_message:?} not supported in dialog mode");
-                        Message::None
+                    match mounter_message {
+                        MounterMessage::Items(items) => Message::MounterItems(key, items),
+                        // WMDE: a volume mounted from the sidebar of the dialog.
+                        MounterMessage::MountResult(item, res) => {
+                            Message::WmdeMountResult(item, res)
+                        }
+                        MounterMessage::NetworkAuth(_uri, auth, auth_tx) => {
+                            Message::WmdeMountAuth(auth, auth_tx)
+                        }
+                        mounter_message => {
+                            log::warn!("{mounter_message:?} not supported in dialog mode");
+                            Message::None
+                        }
                     }
                 })
         }));
