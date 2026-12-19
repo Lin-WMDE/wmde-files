@@ -88,13 +88,44 @@ pub static THUMB_SEMAPHORE: LazyLock<tokio::sync::Semaphore> =
 
 pub(crate) static SORT_OPTION_FALLBACK: LazyLock<FxHashMap<String, (HeadingOptions, bool)>> =
     LazyLock::new(|| {
-        FxHashMap::from_iter(dirs::download_dir().into_iter().map(|dir| {
-            (
-                Location::Path(dir).normalize().to_string(),
-                (HeadingOptions::Modified, false),
-            )
-        }))
+        FxHashMap::from_iter(
+            dirs::download_dir()
+                .into_iter()
+                .map(|dir| {
+                    (
+                        Location::Path(dir).normalize().to_string(),
+                        (HeadingOptions::Modified, false),
+                    )
+                })
+                // WMDE: the device list goes by kind - computers, printers, scanners - then name.
+                .chain([(NETWORK_ROOT.to_string(), (HeadingOptions::Type, true))]),
+        )
     });
+
+/// WMDE: the root of the network view, the list of devices found on the network.
+pub(crate) const NETWORK_ROOT: &str = "network:///";
+
+/// WMDE: an http(s) address - a device's web UI, which opens in the browser, not in a tab.
+pub(crate) fn is_web_url(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// WMDE: the key of the order by type. Network devices go by kind; anything else keeps folders
+/// ahead of files, the same as the order by name.
+fn type_rank(item: &Item) -> u8 {
+    match &item.metadata {
+        #[cfg(feature = "gvfs")]
+        ItemMetadata::NetworkDevice(device) => device.kind as u8,
+        metadata => {
+            if metadata.is_dir() {
+                u8::MAX - 1
+            } else {
+                u8::MAX
+            }
+        }
+    }
+}
 
 fn button_appearance(
     theme: &theme::Theme,
@@ -544,6 +575,8 @@ pub enum HeadingOptions {
     Modified,
     Size,
     TrashedOn,
+    /// WMDE: the kind of a network device, then its name; the default order of `network:///`.
+    Type,
 }
 
 impl fmt::Display for HeadingOptions {
@@ -553,6 +586,7 @@ impl fmt::Display for HeadingOptions {
             Self::Modified => write!(f, "{}", fl!("modified")),
             Self::Size => write!(f, "{}", fl!("size")),
             Self::TrashedOn => write!(f, "{}", fl!("trashed-on")),
+            Self::Type => write!(f, "{}", fl!("type-heading")),
         }
     }
 }
@@ -2608,10 +2642,7 @@ impl Tab {
         // cd funnel, so double-click, Enter, single-click mode and the context menu all behave
         // the same - the file manager cannot enumerate an http(s) URL.
         if let Some(Location::Network(uri, ..)) = &cd
-            && {
-                let lower = uri.to_ascii_lowercase();
-                lower.starts_with("http://") || lower.starts_with("https://")
-            }
+            && is_web_url(uri)
         {
             commands.push(Command::LaunchUrl(uri.clone()));
             cd = None;
@@ -2701,6 +2732,8 @@ impl Tab {
                         ItemMetadata::SimpleDir { entries } => (true, *entries),
                         ItemMetadata::SimpleFile { size } => (false, *size),
                         #[cfg(feature = "gvfs")]
+                        ItemMetadata::NetworkDevice(_) => (true, 0),
+                        #[cfg(feature = "gvfs")]
                         ItemMetadata::GvfsPath {
                             size_opt,
                             children_opt,
@@ -2757,6 +2790,10 @@ impl Tab {
                     }
                 });
             }
+            HeadingOptions::Type => items.sort_by(|a, b| {
+                check_reverse(type_rank(a.1).cmp(&type_rank(b.1)), sort_direction)
+                    .then_with(|| LANGUAGE_SORTER.compare(&a.1.display_name, &b.1.display_name))
+            }),
             HeadingOptions::TrashedOn => {
                 let time_deleted = |x: &Item| match &x.metadata {
                     ItemMetadata::Trash { entry, .. } => entry.time_deleted,
@@ -3882,6 +3919,9 @@ impl Tab {
                         },
                         ItemMetadata::SimpleDir { entries } => fl!("item-count", items = entries),
                         ItemMetadata::SimpleFile { size } => format_size(*size),
+                        // WMDE: a device has no size; the network list shows its kind instead.
+                        #[cfg(feature = "gvfs")]
+                        ItemMetadata::NetworkDevice(_) => String::new(),
                         #[cfg(feature = "gvfs")]
                         ItemMetadata::GvfsPath {
                             size_opt,

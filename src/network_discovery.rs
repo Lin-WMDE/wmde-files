@@ -28,6 +28,18 @@ pub enum DeviceKind {
     Other,
 }
 
+impl DeviceKind {
+    /// WMDE: the name of the kind, shown as the device's type in the list and the details.
+    pub fn label(self) -> String {
+        match self {
+            Self::Computer => crate::fl!("device-computer"),
+            Self::Printer => crate::fl!("device-printer"),
+            Self::Scanner => crate::fl!("device-scanner"),
+            Self::Other => crate::fl!("device-other"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Device {
     /// Display label (host or friendly name).

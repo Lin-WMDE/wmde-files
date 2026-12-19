@@ -630,6 +630,24 @@ impl Item {
 
         let mut details = widget::column::with_capacity(8).spacing(space_xxxs);
         details = details.push(widget::selectable_text::heading(self.name.clone()));
+
+        // WMDE: a network device - its kind, address and services, and its web UI. It is not
+        // a folder on disk, so the rest of the panel does not apply.
+        #[cfg(feature = "gvfs")]
+        if let ItemMetadata::NetworkDevice(device) = &self.metadata {
+            details = details.push(widget::text::body(fl!("type", mime = device.kind.label())));
+            if !device.details.is_empty() {
+                details = details.push(widget::selectable_text::body(device.details.clone()));
+            }
+            if let Some(url) = &device.web_url {
+                details = details.push(widget::selectable_text::body(fl!(
+                    "device-web-interface",
+                    url = url.clone()
+                )));
+            }
+            return column.push(details).into();
+        }
+
         // WMDE: the name of the type, not the MIME string.
         details = details.push(widget::text::body(fl!(
             "type",

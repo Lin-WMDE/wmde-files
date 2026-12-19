@@ -354,6 +354,50 @@ pub fn context_menu(
                 children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
             }
         }
+        // WMDE: the list of devices found on the network, in the file manager; the file
+        // dialog keeps the plain network menu below.
+        #[cfg(feature = "gvfs")]
+        (tab::Mode::App, Location::Network(uri, ..)) if uri == tab::NETWORK_ROOT => {
+            if selected > 0 {
+                let (mut openable, mut browsable, mut web) = (0, 0, 0);
+                for item in tab.items_opt().into_iter().flatten() {
+                    if !item.state.selected {
+                        continue;
+                    }
+                    openable += usize::from(item.location_opt.is_some());
+                    if let ItemMetadata::NetworkDevice(device) = &item.metadata {
+                        browsable += usize::from(device.open_uri.is_some());
+                        web += usize::from(device.web_url.is_some());
+                    }
+                }
+                children.push(if openable > 0 {
+                    menu_item(fl!("open"), Action::Open)
+                } else {
+                    menu_item_disabled(fl!("open"), Action::Open)
+                });
+                children.push(if browsable > 0 {
+                    menu_item(fl!("open-in-new-tab"), Action::OpenInNewTab)
+                } else {
+                    menu_item_disabled(fl!("open-in-new-tab"), Action::OpenInNewTab)
+                });
+                if web > 0 {
+                    children.push(menu_item(
+                        fl!("open-web-interface"),
+                        Action::OpenWebInterface,
+                    ));
+                }
+                children.push(menu::Item::Divider);
+                children.push(menu_item(fl!("copy-address"), Action::CopyAddress));
+                children.push(menu::Item::Divider);
+                children.push(menu_item(fl!("show-details"), Action::Preview));
+            } else {
+                children.push(menu_item(fl!("network-refresh"), Action::Reload));
+                children.push(menu_item(fl!("add-network-drive"), Action::AddNetworkDrive));
+                children.push(menu::Item::Divider);
+                children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
+                children.push(sort_item(fl!("sort-by-type"), HeadingOptions::Type));
+            }
+        }
         (_, Location::Network(..)) => {
             if selected > 0 {
                 if selected_dir == 1 && selected == 1 || selected_dir == 0 {

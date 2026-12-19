@@ -169,9 +169,13 @@ pub struct Flags {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     About,
+    /// WMDE: the "add network drive" panel, from the menu of the network view.
+    AddNetworkDrive,
     AddToSidebar,
     Compress,
     Copy,
+    /// WMDE: the address of the selected network devices.
+    CopyAddress,
     CopyPath,
     CopyTo,
     Cut,
@@ -205,6 +209,8 @@ pub enum Action {
     OpenInNewWindow,
     OpenItemLocation,
     OpenTerminal,
+    /// WMDE: the web UI of the selected network devices, in the browser.
+    OpenWebInterface,
     OpenWith,
     RunContextAction(usize),
     Paste,
@@ -241,9 +247,11 @@ impl Action {
     const fn message(&self, entity_opt: Option<Entity>) -> Message {
         match self {
             Self::About => Message::OpenAbout,
+            Self::AddNetworkDrive => Message::TabMessage(entity_opt, tab::Message::AddNetworkDrive),
             Self::AddToSidebar => Message::AddToSidebar(entity_opt),
             Self::Compress => Message::Compress(entity_opt),
             Self::Copy => Message::Copy(entity_opt),
+            Self::CopyAddress => Message::CopyAddress(entity_opt),
             Self::CopyPath => Message::CopyPath(entity_opt),
             Self::CopyTo => Message::CopyTo(entity_opt),
             Self::Cut => Message::Cut(entity_opt),
@@ -276,6 +284,7 @@ impl Action {
             Self::NewFolder => Message::NewItem(entity_opt, true),
             Self::Open => Message::TabMessage(entity_opt, tab::Message::Open(None)),
             Self::OpenInNewTab => Message::OpenInNewTab(entity_opt),
+            Self::OpenWebInterface => Message::OpenWebInterface(entity_opt),
             Self::OpenInNewWindow => Message::OpenInNewWindow(entity_opt),
             Self::OpenItemLocation => Message::OpenItemLocation(entity_opt),
             Self::OpenTerminal => Message::OpenTerminal(entity_opt),
@@ -384,6 +393,7 @@ pub enum Message {
     Compress(Option<Entity>),
     Config(Config),
     Copy(Option<Entity>),
+    CopyAddress(Option<Entity>),
     CopyPath(Option<Entity>),
     CopyTo(Option<Entity>),
     CopyToResult(DialogResult),
@@ -440,6 +450,7 @@ pub enum Message {
     OpenAbout,
     OpenTerminal(Option<Entity>),
     OpenInNewTab(Option<Entity>),
+    OpenWebInterface(Option<Entity>),
     OpenInNewWindow(Option<Entity>),
     OpenItemLocation(Option<Entity>),
     OpenWithBrowse,
@@ -1721,6 +1732,26 @@ impl App {
                     .into_iter()
                     .filter_map(Location::into_path_opt)
             })
+    }
+
+    /// WMDE: the selected devices of a tab at `network:///`.
+    #[cfg(feature = "gvfs")]
+    fn selected_network_devices(
+        &self,
+        entity_opt: Option<Entity>,
+    ) -> Vec<crate::network_discovery::Device> {
+        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+        self.tab_model
+            .data::<Tab>(entity)
+            .and_then(Tab::items_opt)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.state.selected)
+            .filter_map(|item| match &item.metadata {
+                ItemMetadata::NetworkDevice(device) => Some((**device).clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn set_cut(&mut self, entity_opt: Option<Entity>) {
@@ -4731,11 +4762,52 @@ impl Application for App {
                     .selected_paths(entity_opt)
                     .filter(|p| p.is_dir())
                     .collect();
-                return Task::batch(
-                    selected_paths
+                // WMDE: a device or a share in the network view opens by its address; a web UI
+                // is the browser's.
+                let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                let network: Vec<Location> = self
+                    .tab_model
+                    .data::<Tab>(entity)
+                    .map(Tab::selected_locations)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|location| {
+                        matches!(location, Location::Network(uri, ..) if !tab::is_web_url(uri))
+                    })
+                    .collect();
+                let mut tasks: Vec<_> = selected_paths
+                    .into_iter()
+                    .map(|path| self.open_tab(Location::Path(path), false, None))
+                    .collect();
+                tasks.extend(
+                    network
                         .into_iter()
-                        .map(|path| self.open_tab(Location::Path(path), false, None)),
+                        .map(|location| self.open_tab(location, false, None)),
                 );
+                return Task::batch(tasks);
+            }
+            Message::OpenWebInterface(_entity_opt) => {
+                #[cfg(feature = "gvfs")]
+                return Task::batch(
+                    self.selected_network_devices(_entity_opt)
+                        .into_iter()
+                        .filter_map(|device| device.web_url)
+                        .map(|url| self.update(Message::LaunchUrl(url))),
+                );
+            }
+            Message::CopyAddress(_entity_opt) => {
+                // WMDE: the address the device opens by, else its web UI, else the bare IP.
+                #[cfg(feature = "gvfs")]
+                {
+                    let addresses: Vec<String> = self
+                        .selected_network_devices(_entity_opt)
+                        .into_iter()
+                        .map(|device| device.open_uri.or(device.web_url).unwrap_or(device.addr))
+                        .collect();
+                    if !addresses.is_empty() {
+                        return clipboard::write(addresses.join("\n"));
+                    }
+                }
             }
             Message::WmdeOpenInBackgroundTab(location) => {
                 return self.open_tab(location, false, None);

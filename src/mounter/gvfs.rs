@@ -308,9 +308,9 @@ fn discovered_device_items(sizes: IconSizes) -> Vec<Item> {
             Item {
                 name: device.name.clone(),
                 is_mount_point: false,
-                display_name: device.name,
+                display_name: device.name.clone(),
                 tooltip_opt,
-                metadata: ItemMetadata::SimpleDir { entries: 0 },
+                metadata: ItemMetadata::NetworkDevice(Box::new(device)),
                 hidden: false,
                 location_opt,
                 image_dimensions: None,

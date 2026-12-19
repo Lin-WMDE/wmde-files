@@ -182,6 +182,15 @@ support = Support
 ## Add Network Drive
 add-network-drive = Add network drive
 recent-servers = Recent servers
+network-refresh = Refresh
+open-web-interface = Open web interface
+copy-address = Copy address
+type-heading = Type
+device-computer = Computer
+device-printer = Printer
+device-scanner = Scanner
+device-other = Other device
+device-web-interface = Web interface: {$url}
 connect = Connect
 connect-anonymously = Connect anonymously
 connecting = Connecting...
@@ -370,6 +379,7 @@ sort-by-name = Sort by name
 sort-by-modified = Sort by modified
 sort-by-size = Sort by size
 sort-by-trashed = Sort by delete time
+sort-by-type = Sort by type
 remove-from-recents = Remove from recents
 
 ## Desktop

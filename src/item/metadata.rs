@@ -26,6 +26,11 @@ pub enum ItemMetadata {
         children_opt: Option<usize>,
         is_dir: bool,
     },
+    /// WMDE: a device found on the network, listed in `network:///`. It opens like a folder;
+    /// its kind, address and web UI feed the type column, the order by type, the context menu
+    /// and the details.
+    #[cfg(feature = "gvfs")]
+    NetworkDevice(Box<crate::network_discovery::Device>),
 }
 
 impl ItemMetadata {
@@ -40,6 +45,8 @@ impl ItemMetadata {
             Self::SimpleFile { .. } => false,
             #[cfg(feature = "gvfs")]
             Self::GvfsPath { is_dir, .. } => *is_dir,
+            #[cfg(feature = "gvfs")]
+            Self::NetworkDevice(_) => true,
         }
     }
 
