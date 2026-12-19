@@ -1943,11 +1943,7 @@ impl App {
     }
 
     fn wmde_sidebar(&self) -> Element<'_, Message> {
-        let cosmic_theme::Spacing {
-            space_xxxs,
-            space_xxs,
-            ..
-        } = theme::spacing();
+        let cosmic_theme::Spacing { space_xxxs, .. } = theme::spacing();
         let current_path = self
             .tab_model
             .active_data::<Tab>()
@@ -1970,7 +1966,7 @@ impl App {
             );
         let mut col = widget::column::with_capacity(self.config.favorites.len() + 8)
             .spacing(space_xxxs)
-            .padding([space_xxxs, space_xxs]);
+            .padding(sidebar::column_padding());
 
         // The bookmarks on show, with their index in `config.favorites`: a drop on the edge of
         // one inserts there.

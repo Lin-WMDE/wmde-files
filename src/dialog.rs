@@ -1135,15 +1135,11 @@ impl App {
     // the dialog - it never handles tab::Command::AddNetworkDrive or NetworkDriveOpen, so the
     // view's buttons would do nothing. Already-mounted shares are listed and work.
     fn wmde_sidebar(&self) -> Element<'_, Message> {
-        let cosmic_theme::Spacing {
-            space_xxxs,
-            space_xxs,
-            ..
-        } = theme::spacing();
+        let cosmic_theme::Spacing { space_xxxs, .. } = theme::spacing();
         let location = &self.tab.location;
         let mut col = widget::column::with_capacity(self.flags.config.favorites.len() + 8)
             .spacing(space_xxxs)
-            .padding([space_xxxs, space_xxs]);
+            .padding(sidebar::column_padding());
 
         let entry = |icon_handle, name, target: Location| {
             let selected = *location == target;
