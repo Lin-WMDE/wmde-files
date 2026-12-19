@@ -4582,11 +4582,17 @@ impl Application for App {
                 match res {
                     Ok(true) => {
                         log::info!("connected to {uri:?}");
-                        if from_panel {
-                            self.remember_server(&uri);
-                        }
                         if matches!(self.context_page, ContextPage::NetworkDrive) {
                             self.set_show_context(false);
+                        }
+                        // WMDE: a server connected from the panel opens in the active tab, the
+                        // way the address bar opens a typed address.
+                        if from_panel {
+                            self.remember_server(&uri);
+                            return self.update(Message::TabMessage(
+                                None,
+                                tab::Message::Location(Location::Network(uri.clone(), uri, None)),
+                            ));
                         }
                     }
                     Ok(false) => {
