@@ -1864,25 +1864,31 @@ impl App {
                         .iter()
                         .filter(|item| show_hidden || !item.hidden)
                         .count();
+                    // WMDE: the size of the selection counts only what has a size; a selection
+                    // of folders or network devices has none, and no "0 B" is shown for it.
                     let (selected_count, selected_size) = items
                         .iter()
                         .filter(|item| item.state.selected)
-                        .fold((0usize, 0u64), |(c, sz), item| {
-                            (c + 1, sz + item.metadata.file_size().unwrap_or(0))
+                        .fold((0usize, None), |(c, sz): (usize, Option<u64>), item| {
+                            let size = item.metadata.file_size();
+                            (c + 1, sz.map_or(size, |sz| Some(sz + size.unwrap_or(0))))
                         });
                     (count, selected_count, selected_size)
                 }
-                None => (0, 0, 0),
+                None => (0, 0, None),
             },
-            None => (0, 0, 0),
+            None => (0, 0, None),
         };
 
         let text = if selected_count > 0 {
-            format!(
-                "{}  |  {}",
-                fl!("status-selected", selected = selected_count),
-                crate::format_size(selected_size)
-            )
+            match selected_size {
+                Some(size) => format!(
+                    "{}  |  {}",
+                    fl!("status-selected", selected = selected_count),
+                    crate::format_size(size)
+                ),
+                None => fl!("status-selected", selected = selected_count),
+            }
         } else {
             let disk = tab_opt
                 .and_then(|tab| match &tab.location {
