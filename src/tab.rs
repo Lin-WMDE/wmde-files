@@ -3390,6 +3390,12 @@ impl Tab {
         .center(Length::Fill)
         .into()]))
         .on_press(|_| Message::Click(None))
+        // WMDE: an empty desktop or folder draws the selection rectangle too, as in Windows.
+        // There is nothing under it to select, so `on_drag` publishes nothing.
+        .on_drag(move |rect_opt| self.on_drag(rect_opt))
+        .on_drag_end(|_| Message::DragEnd)
+        .show_drag_rect(self.mode.multiple())
+        .on_release(|_| Message::ClickRelease(None))
         .into()
     }
 
