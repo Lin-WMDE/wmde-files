@@ -137,6 +137,7 @@ fn button_appearance(
     desktop: bool,
 ) -> widget::button::Style {
     let cosmic = theme.cosmic();
+    let on_disabled = Color::from(cosmic.background(theme.transparent).component.on_disabled);
     let mut appearance = widget::button::Style::new();
     if selected {
         // WMDE: Windows-style selection - a translucent wash with a 1px brighter border, and
@@ -148,22 +149,17 @@ fn button_appearance(
         appearance.border_width = 1.0;
         appearance.border_color = border;
         if cut {
-            appearance.text_color = Some(Color::from(
-                cosmic.background(theme.transparent).component.on_disabled,
-            ));
+            appearance.text_color = Some(on_disabled);
         }
     } else if highlighted {
         if accent {
             appearance.background = Some(Color::from(cosmic.bg_component_color()).into());
             appearance.icon_color = Some(Color::from(cosmic.on_bg_component_color()));
-            appearance.text_color = Some(Color::from(cosmic.on_bg_component_color()));
-            if cut {
-                appearance.text_color = Some(Color::from(
-                    cosmic.background(theme.transparent).component.on_disabled,
-                ));
+            appearance.text_color = Some(if cut {
+                on_disabled
             } else {
-                appearance.text_color = Some(Color::from(cosmic.on_bg_component_color()));
-            }
+                Color::from(cosmic.on_bg_component_color())
+            });
         } else {
             appearance.background = Some(Color::from(cosmic.bg_component_color()).into());
         }
@@ -180,9 +176,7 @@ fn button_appearance(
             appearance.text_color = Some(Color::from(cosmic.on_bg_color()));
         }
     } else if cut {
-        appearance.text_color = Some(Color::from(
-            cosmic.background(theme.transparent).component.on_disabled,
-        ));
+        appearance.text_color = Some(on_disabled);
     }
     if focused && accent {
         appearance.outline_width = 1.0;
