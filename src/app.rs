@@ -58,7 +58,7 @@ use wayland_client::{Proxy, protocol::wl_output::WlOutput};
 
 use crate::clipboard::{
     ClipboardCache, ClipboardCopy, ClipboardKind, ClipboardPaste, ClipboardPasteImage,
-    ClipboardPasteText, ClipboardPasteVideo,
+    ClipboardPasteText, ClipboardPasteVideo, offers_pasteable,
 };
 use crate::config::{
     AppTheme, Config, DesktopConfig, Favorite, IconSizes, State, TIME_CONFIG_ID, TabConfig,
@@ -468,6 +468,8 @@ pub enum Message {
     PasteVideo(PathBuf),
     PasteVideoContents(PathBuf, ClipboardPasteVideo),
     CheckClipboard,
+    /// WMDE: the clipboard read by its data, where its mime types cannot be listed.
+    CheckClipboardData,
     CheckClipboardImage,
     CheckClipboardVideo,
     CheckClipboardText,
@@ -4986,7 +4988,8 @@ impl Application for App {
                             return self
                                 .update(Message::PasteTextContents(to.clone(), contents.clone()));
                         }
-                        ClipboardCache::Empty => {
+                        // WMDE: `Offered` - the data is read now, at the paste.
+                        ClipboardCache::Empty | ClipboardCache::Offered => {
                             // Cache is empty, try reading from clipboard directly
                             // (works when triggered from main window, e.g., Ctrl+V)
                             return clipboard::read_data::<ClipboardPaste>().map(
@@ -5129,6 +5132,22 @@ impl Application for App {
                 }
             }
             Message::CheckClipboard => {
+                // WMDE: whether something can be pasted is told by the mime types the clipboard
+                // offers, which come from the compositor without asking the owner for data. An
+                // owner that is slow to send its data - VirtualBox with a picture from the host -
+                // froze the window on every focus here. The data is read when pasted.
+                return clipboard::read_mime_types().map(|types_opt| match types_opt {
+                    Some(types) => {
+                        cosmic::action::app(Message::ClipboardCached(if offers_pasteable(&types) {
+                            ClipboardCache::Offered
+                        } else {
+                            ClipboardCache::Empty
+                        }))
+                    }
+                    None => cosmic::action::app(Message::CheckClipboardData),
+                });
+            }
+            Message::CheckClipboardData => {
                 // Check if clipboard has any paste-able content and cache it
                 return clipboard::read_data::<ClipboardPaste>().map(|contents_opt| {
                     match contents_opt {

@@ -356,5 +356,46 @@ pub enum ClipboardCache {
     Image(ClipboardPasteImage),
     Video(ClipboardPasteVideo),
     Text(ClipboardPasteText),
+    /// WMDE: the clipboard offers something that can be pasted, told by its mime types alone;
+    /// the data is read when it is pasted.
+    Offered,
     Empty,
+}
+
+/// WMDE: whether any of the mime types a clipboard offers is one a paste can use - files, an
+/// image, a video or text.
+pub fn offers_pasteable(offered: &[String]) -> bool {
+    let allowed = [
+        ClipboardPaste::allowed(),
+        ClipboardPasteImage::allowed(),
+        ClipboardPasteVideo::allowed(),
+        ClipboardPasteText::allowed(),
+    ];
+    offered
+        .iter()
+        .any(|mime| allowed.iter().any(|list| list.contains(mime)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offers_pasteable;
+
+    #[test]
+    fn offers_pasteable_matches_the_paste_types() {
+        let offered = |types: &[&str]| types.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        assert!(offers_pasteable(&offered(&["image/bmp"])));
+        assert!(offers_pasteable(&offered(&[
+            "x-special/gnome-copied-files",
+            "text/uri-list"
+        ])));
+        assert!(offers_pasteable(&offered(&[
+            "application/x-foo",
+            "UTF8_STRING"
+        ])));
+        assert!(!offers_pasteable(&offered(&[
+            "application/x-foo",
+            "SAVE_TARGETS"
+        ])));
+        assert!(!offers_pasteable(&[]));
+    }
 }
