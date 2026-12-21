@@ -18,7 +18,10 @@ license=('GPL-3.0-only')
 # wmde-archiver: packing, unpacking and opening archives are its; Files only starts it.
 depends=('glibc' 'gcc-libs' 'glib2' 'libxkbcommon' 'wayland' 'mesa' 'fontconfig' 'freetype2'
          'gvfs' 'gvfs-smb' 'avahi' 'wmde-archiver')
-optdepends=('cosmic-icons: COSMIC icon theme')
+# xdg-terminal-exec: "Open in terminal" and entries with Terminal=true; without it the terminal
+# is looked up by the x-scheme-handler/terminal association.
+optdepends=('cosmic-icons: COSMIC icon theme'
+            'xdg-terminal-exec: open the terminal chosen for the whole system')
 # makedepends: same toolchain/libs that build the fork in Docker (Dockerfile.build) + glib2.
 makedepends=('rust' 'cargo' 'just' 'git' 'clang' 'lld' 'pkgconf' 'glib2' 'mesa' 'wayland'
              'libxkbcommon' 'fontconfig' 'freetype2' 'expat' 'zstd')

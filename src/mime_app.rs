@@ -7,13 +7,13 @@ pub use mime_guess::Mime;
 #[cfg(feature = "desktop")]
 use notify_debouncer_full::notify;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock, atomic};
 use std::time::{self, Instant};
-use std::{fs, io, process};
+use std::{env, fs, io, process};
 
 #[cfg(feature = "desktop")]
 pub async fn watch(mut emitter: impl FnMut() + 'static + Send) {
@@ -174,6 +174,52 @@ pub fn exec_to_command(
     Some(commands)
 }
 
+/// WMDE: runs the terminal chosen for the whole system, found by the rules of
+/// https://github.com/Vladimir-csp/xdg-terminal-exec. `None` when it is not installed.
+fn terminal_exec() -> Option<process::Command> {
+    const TERMINAL_EXEC: &str = "xdg-terminal-exec";
+    env::split_paths(&env::var_os("PATH")?)
+        .any(|dir| dir.join(TERMINAL_EXEC).is_file())
+        .then(|| process::Command::new(TERMINAL_EXEC))
+}
+
+/// WMDE: sets the directory a terminal opens in. It goes both ways: as the option, for a
+/// terminal that hands the request to a process already running, and as the directory of the
+/// process itself, so that one that cannot be entered fails here and is logged.
+fn set_terminal_dir(terminal: &mut process::Command, dir: &Path) {
+    let mut option = OsString::from("--dir=");
+    option.push(dir);
+    terminal.arg(option).current_dir(dir);
+}
+
+/// WMDE: the default terminal, opened in `dir`. `None` without `xdg-terminal-exec`.
+pub fn default_terminal(dir: &Path) -> Option<process::Command> {
+    let mut terminal = terminal_exec()?;
+    set_terminal_dir(&mut terminal, dir);
+    Some(terminal)
+}
+
+/// WMDE: a command of a desktop entry with `Terminal=true`, run in the default terminal.
+/// Without `xdg-terminal-exec` it is left as it is.
+pub fn in_terminal(command: process::Command) -> process::Command {
+    match terminal_exec() {
+        Some(terminal) => wrap_in_terminal(terminal, &command),
+        None => command,
+    }
+}
+
+fn wrap_in_terminal(
+    mut terminal: process::Command,
+    command: &process::Command,
+) -> process::Command {
+    if let Some(dir) = command.get_current_dir() {
+        set_terminal_dir(&mut terminal, dir);
+    }
+    // The first argument that is not an option ends the options and starts the command.
+    terminal.arg(command.get_program()).args(command.get_args());
+    terminal
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MimeAppMatch {
     Exact,
@@ -187,6 +233,8 @@ pub struct MimeApp {
     pub path: Option<PathBuf>,
     pub name: String,
     pub exec: Option<String>,
+    /// WMDE: the entry asks for a terminal (`Terminal=true`).
+    terminal: bool,
     icon_name: Box<str>,
     icon: std::sync::OnceLock<widget::icon::Handle>,
     is_default: Arc<RwLock<FxHashSet<Box<str>>>>,
@@ -196,12 +244,17 @@ pub struct MimeApp {
 impl MimeApp {
     //TODO: move to libcosmic, support multiple files
     pub fn command<O: AsRef<OsStr>>(&self, path_opt: &[O]) -> Option<Vec<process::Command>> {
-        exec_to_command(
+        let commands = exec_to_command(
             self.exec.as_deref()?,
             &self.name,
             self.path.as_deref(),
             path_opt,
-        )
+        )?;
+        Some(if self.terminal {
+            commands.into_iter().map(in_terminal).collect()
+        } else {
+            commands
+        })
     }
 
     pub fn is_default(&self, mime: &Mime) -> bool {
@@ -348,6 +401,7 @@ impl MimeAppCache {
                 path: Some(desktop_entry.path.clone()),
                 name: name.into(),
                 exec: desktop_entry.exec().map(String::from),
+                terminal: desktop_entry.terminal(),
                 icon_name: desktop_entry.icon().unwrap_or_default().into(),
                 icon: std::sync::OnceLock::new(),
                 is_default: Arc::new(RwLock::default()),
@@ -528,10 +582,9 @@ impl MimeAppCache {
             .map(|string| string.trim().replace(".desktop", ""))
     }
 
+    /// WMDE: the terminal to open where `xdg-terminal-exec` is not installed; with it the
+    /// choice is `default_terminal`'s.
     pub fn terminal(&self) -> Option<&Arc<MimeApp>> {
-        //TODO: consider rules in https://github.com/Vladimir-csp/xdg-terminal-exec
-        // The current approach works but might not adhere to the spec (yet)
-
         // Look for and return preferred terminals
         //TODO: fallback order beyond cosmic-term?
 
@@ -607,7 +660,9 @@ impl Default for MimeAppCache {
 
 #[cfg(test)]
 mod tests {
-    use super::exec_to_command;
+    use super::{exec_to_command, wrap_in_terminal};
+    use std::path::Path;
+    use std::process;
 
     #[test]
     fn keys_within_words() {
@@ -694,6 +749,29 @@ mod tests {
         );
         assert_eq!("-w", args.next().unwrap().to_str().unwrap());
         assert_eq!(paths[0], args.next().unwrap().to_str().unwrap());
+    }
+
+    #[test]
+    fn terminal_entry_runs_in_its_directory() {
+        let mut command = process::Command::new("htop");
+        command.args(["-d", "10"]).current_dir("/srv/my data");
+        let wrapped = wrap_in_terminal(process::Command::new("xdg-terminal-exec"), &command);
+
+        assert_eq!(wrapped.get_program(), "xdg-terminal-exec");
+        assert_eq!(
+            wrapped.get_args().collect::<Vec<_>>(),
+            ["--dir=/srv/my data", "htop", "-d", "10"]
+        );
+        assert_eq!(wrapped.get_current_dir(), Some(Path::new("/srv/my data")));
+    }
+
+    #[test]
+    fn terminal_entry_without_a_directory_names_none() {
+        let command = process::Command::new("htop");
+        let wrapped = wrap_in_terminal(process::Command::new("xdg-terminal-exec"), &command);
+
+        assert_eq!(wrapped.get_args().collect::<Vec<_>>(), ["htop"]);
+        assert_eq!(wrapped.get_current_dir(), None);
     }
 
     #[test]

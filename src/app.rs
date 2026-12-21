@@ -972,6 +972,10 @@ impl App {
                                     if let Some(cwd) = cwd_opt {
                                         command.current_dir(cwd);
                                     }
+                                    // WMDE: `Terminal=true` runs in the default terminal.
+                                    if entry.terminal() {
+                                        command = mime_app::in_terminal(command);
+                                    }
 
                                     if let Err(err) = spawn_detached(&mut command) {
                                         log::warn!("failed to execute {}: {}", path.display(), err);
@@ -1053,9 +1057,13 @@ impl App {
             let mut exec = shlex::Shlex::new(&action.exec);
             match exec.next() {
                 Some(cmd) if !cmd.contains('=') => {
-                    let mut proc = tokio::process::Command::new(cmd);
+                    let mut proc = std::process::Command::new(cmd);
                     proc.args(exec.filter(|arg| !arg.starts_with('%')));
-                    let _ = proc.spawn();
+                    // WMDE: `Terminal=true` holds for the actions of the entry too.
+                    if entry.terminal {
+                        proc = mime_app::in_terminal(proc);
+                    }
+                    let _ = tokio::process::Command::from(proc).spawn();
                 }
                 _ => (),
             }
@@ -4748,45 +4756,51 @@ impl Application for App {
                 }
             },
             Message::OpenTerminal(entity_opt) => {
-                if let Some(terminal) = self.mime_app_cache.terminal() {
-                    let mut paths = Box::from([]);
-                    let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
-                    if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
-                        && let Some(path) = tab.location.path_opt()
-                    {
-                        if let Some(items) = tab.items_opt() {
-                            paths = items
-                                .iter()
-                                .filter_map(|item| {
-                                    if item.state.selected {
-                                        item.path_opt()
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect();
-                        }
-                        if paths.is_empty() {
-                            paths = Box::from([path]);
-                        }
+                let mut paths = Box::from([]);
+                let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+                    && let Some(path) = tab.location.path_opt()
+                {
+                    if let Some(items) = tab.items_opt() {
+                        paths = items
+                            .iter()
+                            .filter_map(|item| {
+                                if item.state.selected {
+                                    item.path_opt()
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
                     }
-                    for path in paths {
-                        if let Some(mut command) = terminal
-                            .command::<&str>(&[])
-                            .and_then(|v| v.into_iter().next())
-                        {
-                            command.current_dir(path);
-                            if let Err(err) = spawn_detached(&mut command) {
-                                log::warn!(
-                                    "failed to open {} with terminal {:?}: {}",
-                                    path.display(),
-                                    terminal.id,
-                                    err
-                                );
-                            }
-                        } else {
-                            log::warn!("failed to get command for {:?}", terminal.id);
-                        }
+                    if paths.is_empty() {
+                        paths = Box::from([path]);
+                    }
+                }
+                for path in paths {
+                    // WMDE: the terminal chosen for the whole system; the lookup of our own
+                    // stays for a system without xdg-terminal-exec.
+                    let command_opt = mime_app::default_terminal(path).or_else(|| {
+                        let mut command = self
+                            .mime_app_cache
+                            .terminal()?
+                            .command::<&str>(&[])?
+                            .into_iter()
+                            .next()?;
+                        command.current_dir(path);
+                        Some(command)
+                    });
+                    let Some(mut command) = command_opt else {
+                        log::warn!("no terminal to open {} with", path.display());
+                        continue;
+                    };
+                    if let Err(err) = spawn_detached(&mut command) {
+                        log::warn!(
+                            "failed to open {} with terminal {}: {}",
+                            path.display(),
+                            command.get_program().display(),
+                            err
+                        );
                     }
                 }
             }
