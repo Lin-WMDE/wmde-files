@@ -15,22 +15,25 @@ use crate::format_time::{date_time_formatter, format_time, time_formatter};
 use crate::location::Location;
 use crate::mime_icon::{mime_for_path, mime_icon};
 use crate::operation::Controller;
-use crate::tab::{
-    MODE_NAMES, MODE_SHIFT_GROUP, MODE_SHIFT_OTHER, MODE_SHIFT_USER, Message, THUMBNAIL_SIZE,
-    get_mode_part, set_mode_part, text_editor_class,
-};
+use crate::tab::{Message, THUMBNAIL_SIZE, set_mode_part, text_editor_class};
 use crate::trash::{TrashItem, TrashItemSize, item_from_trash_entry};
 use crate::{fl, format_size, mime_app};
 
+#[cfg(unix)]
+mod access;
 mod fs_kind;
 mod metadata;
 mod state;
 mod thumbnail;
+mod tree_totals;
 
+#[cfg(unix)]
+pub(crate) use self::access::Access;
 pub use self::fs_kind::FsKind;
 pub use self::metadata::ItemMetadata;
 pub use self::state::ItemState;
 pub use self::thumbnail::ItemThumbnail;
+pub(crate) use self::tree_totals::{TreeTotals, tree_totals};
 
 static SPECIAL_DIRS: LazyLock<FxHashMap<PathBuf, &'static str>> = LazyLock::new(|| {
     let mut special_dirs = FxHashMap::default();
@@ -655,29 +658,11 @@ impl Item {
         )));
         let mut settings = Vec::new();
         if let Some(mime_app_cache) = mime_app_cache_opt {
-            let mime_apps = mime_app_cache.get_apps_for_mime(&self.mime, false);
-            if !mime_apps.is_empty() {
-                let (names, icons) = mime_apps
-                    .iter()
-                    .map(|(app, _)| (Cow::Owned(app.name.clone()), app.icon()))
-                    .collect::<(Vec<_>, Vec<_>)>();
-                settings.push(
-                    widget::settings::item::builder(fl!("open-with")).control(
-                        Element::from(
-                            widget::dropdown(
-                                names,
-                                mime_apps.iter().position(|(x, _)| x.is_default(&self.mime)),
-                                move |index| index,
-                            )
-                            .icons(Cow::Owned(icons)),
-                        )
-                        .map(move |index| {
-                            let mime_app = &mime_apps[index].0;
-                            Message::SetOpenWith(self.mime.clone(), mime_app.id.clone())
-                        }),
-                    ),
-                );
-            }
+            settings.extend(open_with_row(
+                &self.mime,
+                mime_app_cache,
+                Message::SetOpenWith,
+            ));
         }
 
         if let Some(metadata) = self.file_metadata() {
@@ -726,70 +711,15 @@ impl Item {
             }
 
             #[cfg(unix)]
-            if let Some(path) = self.path_opt() {
+            if let Some(path) = self.path_opt().cloned() {
                 use std::os::unix::fs::MetadataExt;
 
                 let mode = metadata.mode();
-
-                let user_name = uzers::get_user_by_uid(metadata.uid())
-                    .and_then(|user| user.name().to_str().map(ToOwned::to_owned))
-                    .unwrap_or_default();
-                let user_path = path.clone();
-                settings.push(
-                    widget::settings::item::builder(user_name)
-                        .description(fl!("owner"))
-                        .control(widget::dropdown(
-                            Cow::Borrowed(MODE_NAMES.as_slice()),
-                            Some(get_mode_part(mode, MODE_SHIFT_USER).try_into().unwrap()),
-                            move |selected| {
-                                Message::SetPermissions(
-                                    user_path.clone(),
-                                    set_mode_part(
-                                        mode,
-                                        MODE_SHIFT_USER,
-                                        selected.try_into().unwrap(),
-                                    ),
-                                )
-                            },
-                        )),
-                );
-
-                let group_name = uzers::get_group_by_gid(metadata.gid())
-                    .and_then(|group| group.name().to_str().map(ToOwned::to_owned))
-                    .unwrap_or_default();
-                let group_path = path.clone();
-                settings.push(
-                    widget::settings::item::builder(group_name)
-                        .description(fl!("group"))
-                        .control(widget::dropdown(
-                            Cow::Borrowed(MODE_NAMES.as_slice()),
-                            Some(get_mode_part(mode, MODE_SHIFT_GROUP).try_into().unwrap()),
-                            move |selected| {
-                                Message::SetPermissions(
-                                    group_path.clone(),
-                                    set_mode_part(
-                                        mode,
-                                        MODE_SHIFT_GROUP,
-                                        selected.try_into().unwrap(),
-                                    ),
-                                )
-                            },
-                        )),
-                );
-
-                let other_path = path.clone();
-                settings.push(widget::settings::item::builder(fl!("other")).control(
-                    widget::dropdown(
-                        Cow::Borrowed(MODE_NAMES.as_slice()),
-                        Some(get_mode_part(mode, MODE_SHIFT_OTHER).try_into().unwrap()),
-                        move |selected| {
-                            Message::SetPermissions(
-                                other_path.clone(),
-                                set_mode_part(mode, MODE_SHIFT_OTHER, selected.try_into().unwrap()),
-                            )
-                        },
-                    ),
-                ));
+                let mut access = Access::default();
+                access.add(&metadata);
+                settings.extend(access.rows(move |shift, bits| {
+                    Message::SetPermissions(path.clone(), set_mode_part(mode, shift, bits))
+                }));
             }
         }
 
@@ -909,6 +839,36 @@ impl Item {
         row = row.push(column);
         row.into()
     }
+}
+
+/// WMDE: the row that chooses what opens the files of a type, shared by the details pane and the
+/// properties window. There is none if nothing is known to open them.
+pub(crate) fn open_with_row<'a, M: Clone + 'static>(
+    mime: &'a Mime,
+    mime_app_cache: &'a mime_app::MimeAppCache,
+    on_select: impl Fn(Mime, String) -> M + 'a,
+) -> Option<widget::Row<'a, M, cosmic::Theme>> {
+    let mime_apps = mime_app_cache.get_apps_for_mime(mime, false);
+    if mime_apps.is_empty() {
+        return None;
+    }
+    let (names, icons) = mime_apps
+        .iter()
+        .map(|(app, _)| (Cow::Owned(app.name.clone()), app.icon()))
+        .collect::<(Vec<_>, Vec<_>)>();
+    Some(
+        widget::settings::item::builder(fl!("open-with")).control(
+            Element::from(
+                widget::dropdown(
+                    names,
+                    mime_apps.iter().position(|(x, _)| x.is_default(mime)),
+                    move |index| index,
+                )
+                .icons(Cow::Owned(icons)),
+            )
+            .map(move |index| on_select(mime.clone(), mime_apps[index].0.id.clone())),
+        ),
+    )
 }
 
 #[derive(Clone, Debug)]

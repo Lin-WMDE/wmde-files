@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, File};
@@ -40,7 +40,6 @@ use std::path::{self, Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock, atomic};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc;
-use walkdir::WalkDir;
 
 use crate::app::{Action, PreviewItem, PreviewKind};
 use crate::clipboard::{ClipboardCopy, ClipboardKind, ClipboardPaste};
@@ -49,13 +48,15 @@ use crate::config::{
 };
 use crate::dialog::DialogKind;
 use crate::format_time::{FormatTime, date_time_formatter, format_time, time_formatter};
+#[cfg(unix)]
+use crate::item::Access;
 use crate::item::{
     ChecksumState, DirSize, FileChecksums, Item, ItemMetadata, ItemThumbnail, SearchItem,
-    folder_icon_symbolic, item_from_path, item_from_search_item,
+    folder_icon_symbolic, item_from_path, item_from_search_item, tree_totals,
 };
 use crate::localize::LANGUAGE_SORTER;
 use crate::location::{EditLocation, Location, SearchLocation};
-use crate::operation::{Controller, OperationError};
+use crate::operation::Controller;
 use crate::scan::scan_search;
 use crate::thumb_budget::should_use_dedicated_worker;
 use crate::trash::TrashItemSize;
@@ -672,28 +673,6 @@ pub struct Tab {
     /// WMDE: the folder came back empty because it cannot be read, so the placeholder says
     /// so instead of calling it empty. Set in `set_items`, never from a render.
     pub wmde_access_denied: bool,
-}
-
-async fn calculate_dir_size(path: &Path, controller: Controller) -> Result<u64, OperationError> {
-    let mut total = 0;
-    for entry_res in WalkDir::new(path) {
-        controller
-            .check()
-            .await
-            .map_err(|s| OperationError::from_state(s, &controller))?;
-
-        //TODO: report more errors?
-        if let Ok(entry) = entry_res
-            && let Ok(metadata) = entry.metadata()
-            && metadata.is_file()
-        {
-            total += metadata.len();
-        }
-
-        // Yield in case this process takes a while.
-        tokio::task::yield_now().await;
-    }
-    Ok(total)
 }
 
 /// Calculate file checksums in a single pass over the file. To add another
@@ -4493,11 +4472,8 @@ impl Tab {
 
         let mut total_size: u64 = 0;
         let mut mime_type_counts: BTreeMap<String, u64> = BTreeMap::new();
-        let mut user_name: BTreeSet<String> = BTreeSet::new();
-        let mut mode_user: BTreeSet<u32> = BTreeSet::new();
-        let mut group_name: BTreeSet<String> = BTreeSet::new();
-        let mut mode_group: BTreeSet<u32> = BTreeSet::new();
-        let mut mode_other: BTreeSet<u32> = BTreeSet::new();
+        #[cfg(unix)]
+        let mut access = Access::default();
         let mut calculating_dir_size = false;
         let mut dir_size_error: Option<String> = None;
 
@@ -4525,22 +4501,7 @@ impl Tab {
                     total_size = total_size.saturating_add(metadata.len());
                 }
                 #[cfg(unix)]
-                {
-                    let mode = metadata.mode();
-                    user_name.insert(
-                        uzers::get_user_by_uid(metadata.uid())
-                            .and_then(|user| user.name().to_str().map(ToOwned::to_owned))
-                            .unwrap_or_default(),
-                    );
-                    mode_user.insert(get_mode_part(mode, MODE_SHIFT_USER));
-                    group_name.insert(
-                        uzers::get_group_by_gid(metadata.gid())
-                            .and_then(|group| group.name().to_str().map(ToOwned::to_owned))
-                            .unwrap_or_default(),
-                    );
-                    mode_group.insert(get_mode_part(mode, MODE_SHIFT_GROUP));
-                    mode_other.insert(get_mode_part(mode, MODE_SHIFT_OTHER));
-                }
+                access.add(&metadata);
             }
         }
         let mut mime_types: Vec<(String, u64)> = mime_type_counts.into_iter().collect();
@@ -4614,84 +4575,7 @@ impl Tab {
         }
 
         #[cfg(unix)]
-        {
-            // Only return mode part if it's the only one
-            fn selected_mode_part(mut modes: BTreeSet<u32>) -> Option<usize> {
-                match (modes.pop_first(), modes.pop_first()) {
-                    (Some(mode), None) => Some(mode.try_into().unwrap()),
-                    _ => None,
-                }
-            }
-
-            // Convert a limited number of values from a set into a comma separated list
-            fn join_set(set: BTreeSet<String>) -> String {
-                let limit = 5;
-                let mut title = set.into_iter().collect::<Vec<String>>();
-                if title.len() > limit {
-                    title.truncate(limit);
-                    title.push("...".to_string());
-                }
-                title.join(", ")
-            }
-
-            let mode_part_user = selected_mode_part(mode_user);
-            settings.push(
-                widget::settings::item::builder(join_set(user_name))
-                    .description(fl!("owner"))
-                    .control(
-                        widget::dropdown(
-                            Cow::Borrowed(MODE_NAMES.as_slice()),
-                            mode_part_user,
-                            move |selected| {
-                                Message::ShiftPermissions(
-                                    None,
-                                    MODE_SHIFT_USER,
-                                    selected.try_into().unwrap(),
-                                )
-                            },
-                        )
-                        .placeholder(fl!("mixed")),
-                    ),
-            );
-
-            let mode_part_group = selected_mode_part(mode_group);
-            settings.push(
-                widget::settings::item::builder(join_set(group_name))
-                    .description(fl!("group"))
-                    .control(
-                        widget::dropdown(
-                            Cow::Borrowed(MODE_NAMES.as_slice()),
-                            mode_part_group,
-                            move |selected| {
-                                Message::ShiftPermissions(
-                                    None,
-                                    MODE_SHIFT_GROUP,
-                                    selected.try_into().unwrap(),
-                                )
-                            },
-                        )
-                        .placeholder(fl!("mixed")),
-                    ),
-            );
-
-            let mode_part_other = selected_mode_part(mode_other);
-            settings.push(
-                widget::settings::item::builder(fl!("other")).control(
-                    widget::dropdown(
-                        Cow::Borrowed(MODE_NAMES.as_slice()),
-                        mode_part_other,
-                        move |selected| {
-                            Message::ShiftPermissions(
-                                None,
-                                MODE_SHIFT_OTHER,
-                                selected.try_into().unwrap(),
-                            )
-                        },
-                    )
-                    .placeholder(fl!("mixed")),
-                ),
-            );
-        }
+        settings.extend(access.rows(|shift, bits| Message::ShiftPermissions(None, shift, bits)));
 
         if !settings.is_empty() {
             let mut section = widget::settings::section();
@@ -4997,8 +4881,9 @@ impl Tab {
                                     stream::channel(1, |mut output: futures::channel::mpsc::Sender<_>| async move {
                                         let message = {
                                             let start = Instant::now();
-                                            match calculate_dir_size(&path, controller).await {
-                                                Ok(size) => {
+                                            let roots = std::slice::from_ref(&path);
+                                            match tree_totals(roots, &controller, |_| {}).await {
+                                                Ok(totals) => {
                                                     log::debug!(
                                                         "calculated directory size of {} in {:?}",
                                                         path.display(),
@@ -5006,7 +4891,7 @@ impl Tab {
                                                     );
                                                     Message::DirectorySize(
                                                         path.clone(),
-                                                        DirSize::Directory(size),
+                                                        DirSize::Directory(totals.size),
                                                     )
                                                 }
                                                 Err(err) => {
