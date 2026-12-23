@@ -708,6 +708,14 @@ impl DialogPages {
             self.pages[0] = page;
         }
     }
+
+    /// WMDE: whether an operation is standing still until one of these pages is answered. The
+    /// question about a replacement is the only one an operation asks.
+    fn holds_operation(&self) -> bool {
+        self.pages
+            .iter()
+            .any(|page| matches!(page, DialogPage::Replace { .. }))
+    }
 }
 
 pub struct FavoriteIndex(usize);
@@ -1494,10 +1502,13 @@ impl App {
             }
         }
         if !failed.is_empty() {
-            tasks.push(
-                self.dialog_pages
-                    .push_back(DialogPage::FailedOperations(failed)),
-            );
+            // WMDE: one failure is told in the singular.
+            let page = if let [id] = failed[..] {
+                DialogPage::FailedOperation(id)
+            } else {
+                DialogPage::FailedOperations(failed)
+            };
+            tasks.push(self.dialog_pages.push_back(page));
             tasks.push(widget::text_input::focus(self.dialog_text_input.clone()));
         }
 
@@ -2887,14 +2898,31 @@ impl App {
             return self.wmde_operations_close();
         }
 
-        let due = self
-            .operations_since
-            .is_some_and(|since| since.elapsed() >= OPERATIONS_WINDOW_DELAY);
+        let (since, due) = wmde_operations_due(
+            self.operations_since,
+            Instant::now(),
+            self.wmde_operation_asks(),
+        );
+        self.operations_since = since;
         if due {
             self.wmde_operations_open()
         } else {
             Task::none()
         }
+    }
+
+    /// WMDE: whether the user is looking at a question an operation waits on.
+    ///
+    /// The question is drawn in the main window, and on the desktop in a window of its own.
+    /// With neither of them there is nothing to answer, and the operations window is the only
+    /// sign that the operation is still there.
+    fn wmde_operation_asks(&self) -> bool {
+        self.dialog_pages.holds_operation()
+            && (self.core.main_window_id().is_some()
+                || self
+                    .windows
+                    .values()
+                    .any(|window| matches!(window.kind, WindowKind::Dialogs(_))))
     }
 
     /// WMDE: opens the operations window if there is still something to show in it.
@@ -3123,6 +3151,26 @@ fn wmde_progress_of(
         count - running,
         all_paused,
     ))
+}
+
+/// WMDE: the clock of the operations window and whether it has run out.
+///
+/// While an operation is `asking` the clock starts over on every call: a window opened then
+/// would cover the question and take the focus from it, and the time spent on the answer is
+/// not time spent working. There is no clock once the window is open.
+fn wmde_operations_due(
+    since: Option<Instant>,
+    now: Instant,
+    asking: bool,
+) -> (Option<Instant>, bool) {
+    match since {
+        Some(_) if asking => (Some(now), false),
+        Some(since) => (
+            Some(since),
+            now.duration_since(since) >= OPERATIONS_WINDOW_DELAY,
+        ),
+        None => (None, false),
+    }
 }
 
 /// WMDE: smoothing constant of the transfer rate, in seconds.
@@ -8199,6 +8247,66 @@ mod tests {
         );
         // Nothing pending: every row reads as paused, which is what upstream did too.
         assert_summary(wmde_progress_of(nothing_pending(), 1, 1), (1.0, 0, 1, true));
+    }
+
+    #[test]
+    fn operations_window_waits_out_the_delay() {
+        let start = Instant::now();
+        let early = start + OPERATIONS_WINDOW_DELAY / 2;
+        assert_eq!(
+            wmde_operations_due(Some(start), early, false),
+            (Some(start), false)
+        );
+        let late = start + OPERATIONS_WINDOW_DELAY;
+        assert_eq!(
+            wmde_operations_due(Some(start), late, false),
+            (Some(start), true)
+        );
+        assert_eq!(wmde_operations_due(None, late, false), (None, false));
+    }
+
+    #[test]
+    fn operations_window_does_not_open_over_a_question() {
+        // However long the answer takes, the delay is counted from the answer.
+        let start = Instant::now();
+        let answered = start + Duration::from_secs(60);
+        let (since, due) = wmde_operations_due(Some(start), answered, true);
+        assert_eq!((since, due), (Some(answered), false));
+
+        let early = answered + OPERATIONS_WINDOW_DELAY / 2;
+        assert!(!wmde_operations_due(since, early, false).1);
+        let late = answered + OPERATIONS_WINDOW_DELAY;
+        assert!(wmde_operations_due(since, late, false).1);
+
+        // A window that is open already has no clock, and a question does not start one.
+        assert_eq!(wmde_operations_due(None, answered, true), (None, false));
+    }
+
+    #[test]
+    fn only_the_replace_question_holds_an_operation() {
+        let mut pages = DialogPages::new();
+        assert!(!pages.holds_operation());
+
+        let _ = pages.push_back(DialogPage::EmptyTrash);
+        assert!(!pages.holds_operation());
+
+        // Queued behind another page the question still waits for its answer.
+        let item = item_from_path(env::temp_dir(), IconSizes::default())
+            .expect("an item for the temporary directory");
+        let (tx, _rx) = mpsc::channel(1);
+        let _ = pages.push_back(DialogPage::Replace {
+            from: Box::new(item.clone()),
+            to: Box::new(item),
+            multiple: false,
+            apply_to_all: false,
+            conflict_count: 1,
+            tx,
+        });
+        assert!(pages.holds_operation());
+
+        let _ = pages.pop_front();
+        let _ = pages.pop_front();
+        assert!(!pages.holds_operation());
     }
 
     /// A steady stream: `step` bytes every `every`, starting from a fixed moment.
