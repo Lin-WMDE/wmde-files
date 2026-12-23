@@ -103,6 +103,11 @@
                     defaults: [(modifiers: [Ctrl], key: "Space")],
                 ),
                 (
+                    action: "Properties",
+                    label: { "": "Properties", "uk": "Властивості" },
+                    defaults: [(modifiers: [Alt], key: "Enter")],
+                ),
+                (
                     action: "NewFolder",
                     label: { "": "New folder", "uk": "Нова тека" },
                     defaults: [(modifiers: [Ctrl, Shift], key: "N")],

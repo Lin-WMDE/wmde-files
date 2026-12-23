@@ -17,6 +17,7 @@ use crate::config::{Config, ContextActionPreset};
 use crate::fl;
 use crate::item::ItemMetadata;
 use crate::location::{Location, SearchLocation};
+use crate::properties::Properties;
 use crate::tab::{self, HeadingOptions, LocationMenuAction, Tab};
 use crate::trash::{Trash, TrashExt};
 
@@ -84,10 +85,12 @@ pub fn context_menu(
     let mut selected_types: Vec<Mime> = vec![];
     let mut selected_mount_point = 0;
     let mut any_trash_item = false;
+    let mut any_properties = false;
     if let Some(items) = tab.items_opt() {
         for item in items {
             if item.state.selected {
                 selected += 1;
+                any_properties |= Properties::supports(item);
                 if item.metadata.is_dir() {
                     selected_mount_point += i32::from(item.is_mount_point);
                     selected_dir += 1;
@@ -121,6 +124,18 @@ pub fn context_menu(
             .filter(|(_, action)| action.matches_selection(selected, selected_dir))
             .map(|(i, action)| menu_item(action.name.clone(), Action::RunContextAction(i)))
             .collect::<Vec<_>>()
+    };
+    // WMDE: always the last one.
+    let properties_items = || {
+        any_properties
+            .then(|| {
+                [
+                    menu::Item::Divider,
+                    menu_item(fl!("properties"), Action::Properties),
+                ]
+            })
+            .into_iter()
+            .flatten()
     };
     // Parse the desktop entry if it is the only selection
     #[cfg(feature = "desktop")]
@@ -178,6 +193,7 @@ pub fn context_menu(
                     children.push(menu::Item::Divider);
                     children.extend(action_items);
                 }
+                children.extend(properties_items());
             } else if selected > 0 {
                 if selected_dir == 1 && selected == 1 || selected_dir == 0 {
                     children.push(menu_item(fl!("open"), Action::Open));
@@ -268,6 +284,7 @@ pub fn context_menu(
                         children.push(menu_item(fl!("eject"), Action::Eject));
                     }
                 }
+                children.extend(properties_items());
             } else {
                 //TODO: need better designs for menu with no selection
                 //TODO: have things like properties but they apply to the folder?
@@ -431,6 +448,7 @@ pub fn context_menu(
                 ));
                 children.push(menu::Item::Divider);
                 children.push(menu_item(fl!("delete-permanently"), Action::Delete));
+                children.extend(properties_items());
             } else {
                 // TODO: Nested menu
                 children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));

@@ -77,6 +77,7 @@ use crate::operation::{
     Controller, Counts, Operation, OperationError, OperationSelection, ReplaceResult,
     copy_unique_path, rename_problem,
 };
+use crate::properties::{self, Properties};
 use crate::spawn_detached::spawn_detached;
 use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
 use crate::trash::{Trash, TrashExt};
@@ -99,6 +100,12 @@ const VIEW_OPTIONS_WINDOW: WindowType =
 /// The preview window.
 const PREVIEW_WINDOW: WindowType =
     WindowType::normal(Size::new(480.0, 600.0), Size::new(360.0, 180.0));
+
+/// WMDE: the properties window.
+const PROPERTIES_WINDOW: WindowType =
+    WindowType::normal(Size::new(480.0, 640.0), Size::new(360.0, 180.0))
+        .without_minimize()
+        .without_maximize();
 
 /// WMDE: app id of the file operations window.
 ///
@@ -221,6 +228,7 @@ pub enum Action {
     Paste,
     PermanentlyDelete,
     Preview,
+    Properties,
     Reload,
     RemoveFromRecents,
     Rename,
@@ -300,6 +308,7 @@ impl Action {
             Self::Paste => Message::Paste(entity_opt),
             Self::PermanentlyDelete => Message::PermanentlyDelete(entity_opt),
             Self::Preview => Message::Preview(entity_opt),
+            Self::Properties => Message::Properties(entity_opt),
             Self::Reload => Message::TabMessage(entity_opt, tab::Message::Reload),
             Self::RemoveFromRecents => Message::RemoveFromRecents(entity_opt),
             Self::Rename => Message::Rename(entity_opt),
@@ -495,6 +504,10 @@ pub enum Message {
     PendingTick,
     PermanentlyDelete(Option<Entity>),
     Preview(Option<Entity>),
+    /// WMDE: open the properties window of what is selected.
+    Properties(Option<Entity>),
+    /// WMDE: something happened in a properties window.
+    PropertiesWindow(window::Id, properties::Message),
     ReloadMimeAppCache,
     ReorderTab(ReorderEvent),
     RescanRecents,
@@ -731,6 +744,8 @@ pub enum WindowKind {
     /// WMDE: progress of the running file operations. Replaces the upstream window footer.
     Operations,
     Preview(Option<Entity>, PreviewKind),
+    /// WMDE: its state is in `App::properties`.
+    Properties,
 }
 
 pub struct WatcherWrapper {
@@ -822,6 +837,10 @@ pub struct App {
     // WMDE: when the first operation worth a window started. The window waits out
     // `OPERATIONS_WINDOW_DELAY` before appearing, so a copy of one small file never gets one.
     operations_since: Option<Instant>,
+    // WMDE: the open properties windows, and which of them started an operation: that window
+    // is where its failure is told.
+    properties: FxHashMap<window::Id, Properties>,
+    properties_operations: FxHashMap<u64, window::Id>,
     // WMDE: rate estimate per operation id, fed by the 100 ms tick.
     operation_rates: FxHashMap<u64, RateState>,
     // WMDE: progress broadcaster for the panel. `None` in `Mode::Desktop`.
@@ -1457,6 +1476,9 @@ impl App {
                     commands.push(self.rescan_recents());
                 }
 
+                self.properties_operations.remove(&id);
+                commands.push(self.properties_operation_done(&op));
+
                 self.complete_operations.insert(id, op);
             }
         }
@@ -1488,11 +1510,19 @@ impl App {
         let mut failed = Vec::new();
         for (id, err) in errors.into_iter() {
             if let Some((op, controller)) = self.pending_operations.remove(&id) {
+                let properties_window = self.properties_operations.remove(&id);
                 // Only show dialog if not cancelled
                 if !controller.is_cancelled() {
                     // WMDE: the dialog is drawn only in the main window, which may be gone.
                     log::error!("operation {id} failed: {err}");
-                    failed.push(id);
+                    // WMDE: what a properties window asked for is answered in it.
+                    if let Some(properties) =
+                        properties_window.and_then(|window_id| self.properties.get_mut(&window_id))
+                    {
+                        properties.operation_failed(err.to_string());
+                    } else {
+                        failed.push(id);
+                    }
                 }
 
                 // Remove from progress
@@ -1542,9 +1572,98 @@ impl App {
                     self.operations_window = None;
                     self.operations_confirm_cancel = false;
                 }
+                WindowKind::Properties => {
+                    // This also stops the counting.
+                    self.properties.remove(id);
+                }
                 _ => {}
             }
         }
+    }
+
+    /// WMDE: opens the properties window of the selected items or, in a window of the file
+    /// manager, of the folder it shows when nothing is selected.
+    fn open_properties(&mut self, entity_opt: Option<Entity>) -> Task<Message> {
+        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+        let Some(tab) = self.tab_model.data::<Tab>(entity) else {
+            return Task::none();
+        };
+        let mut selected = tab
+            .items_opt()
+            .into_iter()
+            .flatten()
+            .filter(|item| item.state.selected)
+            .peekable();
+        let properties = if selected.peek().is_some() {
+            Properties::new(selected, false)
+        } else if matches!(self.mode, Mode::App) {
+            Properties::new(tab.parent_item_opt.as_deref(), true)
+        } else {
+            None
+        };
+        let Some(mut properties) = properties else {
+            return Task::none();
+        };
+
+        if let Some((id, _)) = self
+            .properties
+            .iter()
+            .find(|(_, open)| open.is_about(&properties))
+        {
+            return window::gain_focus(*id);
+        }
+
+        let (id, command) = window::open(PROPERTIES_WINDOW.settings(DIALOG_APP_ID));
+        self.windows.insert(id, Window::new(WindowKind::Properties));
+        // A window title is read once, when the window opens.
+        let _ = self.set_window_title(properties.title(), id);
+        let refresh = Self::properties_task(id, properties.refresh());
+        let count = Self::properties_task(id, properties.start_count());
+        self.properties.insert(id, properties);
+        Task::batch([command.map(|_id| cosmic::action::none()), refresh, count])
+    }
+
+    fn properties_task(
+        id: window::Id,
+        task: cosmic::iced::Task<properties::Message>,
+    ) -> Task<Message> {
+        task.map(move |message| cosmic::action::app(Message::PropertiesWindow(id, message)))
+    }
+
+    fn update_properties(&mut self, id: window::Id, message: properties::Message) -> Task<Message> {
+        // Counting may report to a window that is gone by now.
+        let Some(properties) = self.properties.get_mut(&id) else {
+            return Task::none();
+        };
+        match properties.update(message) {
+            Some(properties::Command::Operations(operations)) => {
+                let first = self.pending_operation_id;
+                let task = self.join_operations(operations);
+                self.properties_operations
+                    .extend((first..self.pending_operation_id).map(|operation| (operation, id)));
+                task
+            }
+            Some(properties::Command::SetOpenWith(mime, app_id)) => {
+                self.mime_app_cache.set_default(mime, app_id);
+                Task::none()
+            }
+            None => Task::none(),
+        }
+    }
+
+    /// WMDE: the open properties windows learn of an operation, whoever started it.
+    fn properties_operation_done(&mut self, operation: &Operation) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for (id, properties) in &mut self.properties {
+            if !properties.operation_done(operation) {
+                continue;
+            }
+            tasks.push(Self::properties_task(*id, properties.refresh()));
+            if matches!(operation, Operation::Rename { .. }) && properties.is_counting() {
+                tasks.push(Self::properties_task(*id, properties.start_count()));
+            }
+        }
+        Task::batch(tasks)
     }
 
     fn rescan_operation_selection(&mut self, op_sel: OperationSelection) -> Task<Message> {
@@ -3565,6 +3684,8 @@ impl Application for App {
             operations_window: None,
             operations_confirm_cancel: false,
             operations_since: None,
+            properties: FxHashMap::default(),
+            properties_operations: FxHashMap::default(),
             operation_rates: FxHashMap::default(),
             #[cfg(feature = "unity")]
             unity,
@@ -3886,6 +4007,17 @@ impl Application for App {
             if in_picker {
                 return Task::none();
             }
+        }
+
+        // WMDE: in a properties window Esc takes back a name being typed, then closes it.
+        if let Some(id) = self.core.focused_window()
+            && let Some(properties) = self.properties.get_mut(&id)
+        {
+            return if properties.revert_name() {
+                Task::none()
+            } else {
+                window::close(id)
+            };
         }
 
         // Close dialog if open
@@ -4440,11 +4572,13 @@ impl Application for App {
             Message::MaybeExit => {
                 // WMDE: the operations window counts as a reason to stay. It can outlive the
                 // main window, and quitting under it would take the window with it. The
-                // desktop-icons layer has no main window at all and never exits here.
+                // desktop-icons layer has no main window at all and never exits here. An open
+                // properties window outlives the main one in the same way.
                 if matches!(self.mode, Mode::App)
                     && self.core.main_window_id().is_none()
                     && self.pending_operations.is_empty()
                     && self.operations_window.is_none()
+                    && self.properties.is_empty()
                 {
                     // Exit if window is closed and there are no pending operations
                     process::exit(0);
@@ -5392,6 +5526,8 @@ impl Application for App {
                     }
                 }
             }
+            Message::Properties(entity_opt) => return self.open_properties(entity_opt),
+            Message::PropertiesWindow(id, message) => return self.update_properties(id, message),
             Message::RemoveFromRecents(entity_opt) => {
                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
                 return self.operation(Operation::RemoveFromRecents { paths });
@@ -6053,7 +6189,11 @@ impl Application for App {
                 return self.core.window_action(id, action);
             }
             Message::WindowCloseRequested(id) => {
+                let properties = self.properties.contains_key(&id);
                 self.remove_window(&id);
+                if properties {
+                    return self.update(Message::MaybeExit);
+                }
             }
             Message::WindowCloseRequest(id) => {
                 // WMDE: a close asked for while the window is still alive. The operations
@@ -7311,7 +7451,7 @@ impl Application for App {
                     fl!("rename-file")
                 });
 
-                // WMDE: the operation makes the same check.
+                // WMDE: the check is shared with the properties window.
                 let complete_maybe = if name.is_empty() {
                     None
                 } else if let Some(problem) = rename_problem(from, name) {
@@ -7696,6 +7836,20 @@ impl Application for App {
                         window_body(body),
                     );
                 }
+                WindowKind::Properties => match self.properties.get(&id) {
+                    Some(properties) => {
+                        return PROPERTIES_WINDOW.view(
+                            &self.core,
+                            id,
+                            properties.title(),
+                            move |action| Message::Window(id, action),
+                            properties
+                                .view(&self.mime_app_cache, self.config.tab.military_time)
+                                .map(move |message| Message::PropertiesWindow(id, message)),
+                        );
+                    }
+                    None => widget::space::horizontal().into(),
+                },
                 WindowKind::FileDialog(..) => match &self.file_dialog_opt {
                     Some(dialog) => return dialog.view(id),
                     None => widget::text("Unknown window ID").into(),

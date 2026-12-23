@@ -70,6 +70,7 @@ pub enum KeyBindAction {
     Paste,
     PermanentlyDelete,
     Preview,
+    Properties,
     Reload,
     Rename,
     SearchActivate,
@@ -124,6 +125,7 @@ impl KeyBindAction {
             Self::Paste => Action::Paste,
             Self::PermanentlyDelete => Action::PermanentlyDelete,
             Self::Preview => Action::Preview,
+            Self::Properties => Action::Properties,
             Self::Reload => Action::Reload,
             Self::Rename => Action::Rename,
             Self::SearchActivate => Action::SearchActivate,
@@ -179,6 +181,7 @@ fn allowed(action: Action, mode: &tab::Mode) -> bool {
         | Action::OpenInNewWindow
         | Action::Paste
         | Action::PermanentlyDelete
+        | Action::Properties
         | Action::Rename => matches!(mode, tab::Mode::App | tab::Mode::Desktop),
 
         Action::EditLocation
@@ -261,6 +264,7 @@ pub fn fallback_shortcuts() -> Shortcuts {
     bind!([Shift], "Enter", OpenInNewWindow);
     bind!([Ctrl], "V", Paste);
     bind!([], "F2", Rename);
+    bind!([Alt], "Enter", Properties);
 
     // App and dialog only keys
     bind!([Ctrl], "L", EditLocation);
@@ -423,6 +427,10 @@ mod tests {
         assert!(
             desktop.values().any(|a| matches!(a, Action::Copy)),
             "the desktop still copies files"
+        );
+        assert!(
+            desktop.values().any(|a| matches!(a, Action::Properties)),
+            "the desktop shows properties"
         );
         assert!(
             desktop.values().any(|a| matches!(a, Action::ItemDown)),
