@@ -1615,12 +1615,16 @@ impl App {
 
         let (id, command) = window::open(PROPERTIES_WINDOW.settings(DIALOG_APP_ID));
         self.windows.insert(id, Window::new(WindowKind::Properties));
-        // A window title is read once, when the window opens.
-        let _ = self.set_window_title(properties.title(), id);
+        let title = self.set_window_title(properties.title(), id);
         let refresh = Self::properties_task(id, properties.refresh());
         let count = Self::properties_task(id, properties.start_count());
         self.properties.insert(id, properties);
-        Task::batch([command.map(|_id| cosmic::action::none()), refresh, count])
+        Task::batch([
+            command.map(|_id| cosmic::action::none()),
+            title,
+            refresh,
+            count,
+        ])
     }
 
     fn properties_task(
@@ -1654,14 +1658,20 @@ impl App {
     /// WMDE: the open properties windows learn of an operation, whoever started it.
     fn properties_operation_done(&mut self, operation: &Operation) -> Task<Message> {
         let mut tasks = Vec::new();
+        let mut titles = Vec::new();
         for (id, properties) in &mut self.properties {
             if !properties.operation_done(operation) {
                 continue;
             }
+            // The panel and the window switcher show it.
+            titles.push((*id, properties.title()));
             tasks.push(Self::properties_task(*id, properties.refresh()));
             if matches!(operation, Operation::Rename { .. }) && properties.is_counting() {
                 tasks.push(Self::properties_task(*id, properties.start_count()));
             }
+        }
+        for (id, title) in titles {
+            tasks.push(self.set_window_title(title, id));
         }
         Task::batch(tasks)
     }
@@ -3077,8 +3087,7 @@ impl App {
 
     /// WMDE: title in the header bar of the operations window.
     ///
-    /// The header is drawn by the preset from a string handed over on every frame, so unlike
-    /// the window title the compositor knows about, this one can count.
+    /// This one counts. The title the compositor knows about is set once, when the window opens.
     fn operations_title(&self) -> String {
         match self.wmde_progress_summary() {
             Some((progress, ..)) => fl!(

@@ -34,6 +34,12 @@ const COUNT_INTERVAL: Duration = Duration::from_millis(200);
 
 const ICON_SIZE: u16 = 48;
 
+/// Size of the sign that the counting goes on.
+const COUNTING_SIZE: f32 = 16.0;
+
+/// Next to the two parts of the title.
+const VALUE_WIDTH: Length = Length::FillPortion(3);
+
 /// Write permission of the owner, which is what the read-only attribute is.
 const OWNER_WRITE: u32 = 0o200;
 
@@ -601,7 +607,20 @@ impl Properties {
     ) -> Element<'a, Message> {
         let spacing = theme::spacing();
 
-        let mut body = widget::column::with_capacity(4)
+        // What does not scroll. It is there even when empty: a widget that comes and goes in
+        // front of the scrollable would make it forget how far it was scrolled.
+        let mut top = widget::column::with_capacity(2);
+        if self.pages.iter().count() > 1 {
+            top = top.push(widget::tab_bar::horizontal(&self.pages).on_activate(Message::Page));
+        }
+        if let Some(error) = &self.error {
+            top = top.push(
+                widget::container(widget::warning(error.as_str()).on_close(Message::DismissError))
+                    .padding([spacing.space_s, spacing.space_m, 0, spacing.space_m]),
+            );
+        }
+
+        let body = widget::column::with_capacity(4)
             .spacing(spacing.space_s)
             .padding([
                 spacing.space_s,
@@ -609,10 +628,7 @@ impl Properties {
                 spacing.space_m,
                 spacing.space_m,
             ]);
-        if let Some(error) = &self.error {
-            body = body.push(widget::warning(error.as_str()).on_close(Message::DismissError));
-        }
-        body = match self.pages.active_data::<Page>() {
+        let body = match self.pages.active_data::<Page>() {
             #[cfg(unix)]
             Some(Page::Permissions) => body.push_maybe(self.permissions_view()),
             _ => body
@@ -622,12 +638,8 @@ impl Properties {
                 .push_maybe(self.attributes_view()),
         };
 
-        let mut content = widget::column::with_capacity(2);
-        if self.pages.iter().count() > 1 {
-            content =
-                content.push(widget::tab_bar::horizontal(&self.pages).on_activate(Message::Page));
-        }
-        content
+        widget::column::with_capacity(2)
+            .push(top)
             .push(
                 widget::scrollable(body)
                     .width(Length::Fill)
@@ -784,11 +796,20 @@ impl Properties {
                 count = totals.unreadable
             ));
         }
-        let mut row = value_row(title, text);
-        if matches!(self.count, Count::Running(_)) {
-            row = row.push(widget::indeterminate_circular().size(16.0));
-        }
-        Some(row)
+        // The sign of counting is a part of the value and keeps its place afterwards, so that
+        // the text does not move when the counting ends.
+        let sign: Element<_> = if matches!(self.count, Count::Running(_)) {
+            widget::indeterminate_circular().size(COUNTING_SIZE).into()
+        } else {
+            widget::space::horizontal().width(COUNTING_SIZE).into()
+        };
+        let value = widget::row::with_capacity(2)
+            .align_y(Alignment::Center)
+            .spacing(theme::spacing().space_xs)
+            .width(VALUE_WIDTH)
+            .push(value_text(text).width(Length::Fill))
+            .push(sign);
+        Some(row_with_value(title, value.into()))
     }
 
     fn times_view(&self, military_time: bool) -> Option<Element<'_, Message>> {
@@ -863,15 +884,24 @@ impl Properties {
 /// A row with a value that can be selected and copied. The values of all rows start at one
 /// line, and a long path takes as many lines as it needs.
 fn value_row<'a>(title: String, value: String) -> widget::Row<'a, Message, cosmic::Theme> {
+    row_with_value(title, value_text(value).width(VALUE_WIDTH).into())
+}
+
+fn value_text<'a>(value: String) -> widget::SelectableText<'a> {
+    widget::selectable_text::body(value).wrapping(Wrapping::WordOrGlyph)
+}
+
+/// The value has to be `VALUE_WIDTH` wide.
+fn row_with_value<'a>(
+    title: String,
+    value: Element<'a, Message>,
+) -> widget::Row<'a, Message, cosmic::Theme> {
     widget::settings::item_row(vec![
         widget::text::body(title)
             .wrapping(Wrapping::Word)
             .width(Length::FillPortion(2))
             .into(),
-        widget::selectable_text::body(value)
-            .wrapping(Wrapping::WordOrGlyph)
-            .width(Length::FillPortion(3))
-            .into(),
+        value,
     ])
 }
 
@@ -1094,6 +1124,7 @@ mod tests {
         }));
         assert_eq!(properties.entries[0].path(), Some(new_file.as_path()));
         assert_eq!(properties.name, "new");
+        assert_eq!(properties.title(), fl!("window-properties", name = "new"));
 
         let new_folder = dir.path().join("moved");
         assert!(properties.operation_done(&Operation::Rename {
