@@ -16,7 +16,8 @@ license=('GPL-3.0-only')
 # avahi provides avahi-browse used to populate network:/// via mDNS (needs avahi-daemon
 # running - enabled at the WMDE session/stack level).
 # wmde-archiver: packing, unpacking and opening archives are its; Files only starts it.
-depends=('glibc' 'gcc-libs' 'glib2' 'libxkbcommon' 'wayland' 'mesa' 'fontconfig' 'freetype2'
+# noto-fonts: the toolkit embeds no fonts, the interface is drawn with Noto Sans.
+depends=('glibc' 'gcc-libs' 'noto-fonts' 'glib2' 'libxkbcommon' 'wayland' 'mesa' 'fontconfig' 'freetype2'
          'gvfs' 'gvfs-smb' 'avahi' 'wmde-archiver')
 # xdg-terminal-exec: "Open in terminal" and entries with Terminal=true; without it the terminal
 # is looked up by the x-scheme-handler/terminal association.
