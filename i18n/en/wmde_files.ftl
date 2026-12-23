@@ -457,3 +457,39 @@ folder-access-denied = You do not have access to this folder
 ## WMDE: failed file operations
 failed-operation = Operation failed
 failed-operations = Operations failed
+error-permission-denied = You do not have permission to do this
+error-read-only-filesystem = The filesystem is read-only
+error-not-found = The file or folder was not found
+error-name-too-long = The name is too long
+
+## WMDE: properties window
+properties = Properties
+window-properties = Properties: { $name }
+properties-general = General
+properties-permissions = Permissions
+properties-mixed-types = Different types
+properties-location = Location
+properties-original-location = Original location
+properties-disk-size = Size on disk
+properties-contains = Contains
+properties-files =
+    { $label } { $count ->
+        [one] file
+       *[other] files
+    }
+properties-folders =
+    { $label } { $count ->
+        [one] folder
+       *[other] folders
+    }
+properties-unreadable =
+    { $label } { $count ->
+        [one] item
+       *[other] items
+    } could not be read
+properties-created = Created
+properties-accessed = Accessed
+properties-deleted = Deleted
+properties-read-only = Read-only
+properties-hidden = Hidden
+properties-hidden-rename = The name will change to "{ $name }"

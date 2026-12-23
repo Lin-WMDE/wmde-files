@@ -36,6 +36,7 @@ mod mouse_area;
 #[cfg(feature = "gvfs")]
 mod network_discovery;
 pub mod operation;
+mod properties;
 pub mod scan;
 pub mod shortcuts;
 mod spawn_detached;

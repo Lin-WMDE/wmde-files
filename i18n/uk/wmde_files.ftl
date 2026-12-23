@@ -458,3 +458,42 @@ folder-access-denied = Немає доступу до цієї теки
 ## WMDE: failed file operations
 failed-operation = Операцію не виконано
 failed-operations = Операції не виконано
+error-permission-denied = Немає прав на цю дію
+error-read-only-filesystem = Файлова система доступна лише для читання
+error-not-found = Файл або теку не знайдено
+error-name-too-long = Назва задовга
+
+## WMDE: properties window
+properties = Властивості
+window-properties = Властивості: { $name }
+properties-general = Загальні
+properties-permissions = Права
+properties-mixed-types = Різні типи
+properties-location = Розташування
+properties-original-location = Початкове розташування
+properties-disk-size = На диску
+properties-contains = Містить
+properties-files =
+    { $label } { $count ->
+        [one] файл
+        [few] файли
+       *[other] файлів
+    }
+properties-folders =
+    { $label } { $count ->
+        [one] тека
+        [few] теки
+       *[other] тек
+    }
+properties-unreadable =
+    { $label } { $count ->
+        [one] елемент
+        [few] елементи
+       *[other] елементів
+    } не вдалося прочитати
+properties-created = Створено
+properties-accessed = Дата доступу
+properties-deleted = Видалено
+properties-read-only = Лише читання
+properties-hidden = Прихований
+properties-hidden-rename = Назва зміниться на «{ $name }»

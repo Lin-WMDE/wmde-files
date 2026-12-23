@@ -26,6 +26,9 @@ mod notifiers;
 use self::recursive::{Context, Method};
 pub mod recursive;
 
+pub use rename::rename_problem;
+mod rename;
+
 async fn handle_replace(
     msg_tx: Arc<TokioMutex<Sender<Message>>>,
     file_from: PathBuf,
@@ -805,9 +808,16 @@ impl Operation {
                         .check()
                         .await
                         .map_err(|s| OperationError::from_state(s, &controller))?;
-                    compio::fs::rename(&from, &to)
-                        .await
-                        .map_err(|e| OperationError::from_err(e, &controller))?;
+                    // WMDE: a name that is in use is an error: `rename()` would take it away.
+                    let (from, to, result) = compio::runtime::spawn_blocking(move || {
+                        let result = rename::rename_to_free_name(&from, &to);
+                        (from, to, result)
+                    })
+                    .await
+                    .map_err(wrap_compio_spawn_error)?;
+                    result.map_err(|e| {
+                        OperationError::from_err(rename::rename_error_text(&e, &to), &controller)
+                    })?;
                     Result::<_, OperationError>::Ok(OperationSelection {
                         ignored: vec![from],
                         selected: vec![to],
@@ -908,8 +918,9 @@ impl Operation {
                     {
                         use std::os::unix::fs::PermissionsExt;
                         let perms = fs::Permissions::from_mode(mode);
-                        fs::set_permissions(&path, perms)
-                            .map_err(|e| OperationError::from_err(e, &controller))?;
+                        fs::set_permissions(&path, perms).map_err(|e| {
+                            OperationError::from_err(rename::io_error_text(&e), &controller)
+                        })?;
                     }
 
                     Ok(())
