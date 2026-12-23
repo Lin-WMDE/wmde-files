@@ -3,7 +3,7 @@
 
 use crate::scan::has_recents;
 use crate::trash::TrashItem;
-use cosmic::app::{self, Chrome, Core, Task, WindowPreset, context_drawer};
+use cosmic::app::{self, Core, Task, Template, WindowAction, WindowType, context_drawer};
 use cosmic::core::Auto;
 use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
 use cosmic::iced::clipboard::dnd::DndAction;
@@ -88,13 +88,17 @@ use cosmic::wmde_sidebar as sidebar;
 /// Must stay byte-identical to wmde-comp's tiling exception for this id.
 pub const DIALOG_APP_ID: &str = "fun.wmde.files.dialog";
 
-/// Shape of the desktop view options window.
-const VIEW_OPTIONS_WINDOW: WindowPreset =
-    WindowPreset::utility(Size::new(480.0, 444.0), Size::new(360.0, 180.0));
+/// WMDE: the main window, its tabs in the title bar.
+pub(crate) const MAIN_WINDOW: WindowType =
+    WindowType::tabs(Size::new(1024.0, 768.0), Size::new(360.0, 180.0));
 
-/// Shape of the preview window.
-const PREVIEW_WINDOW: WindowPreset =
-    WindowPreset::utility(Size::new(480.0, 600.0), Size::new(360.0, 180.0));
+/// The desktop view options window.
+const VIEW_OPTIONS_WINDOW: WindowType =
+    WindowType::normal(Size::new(480.0, 444.0), Size::new(360.0, 180.0));
+
+/// The preview window.
+const PREVIEW_WINDOW: WindowType =
+    WindowType::normal(Size::new(480.0, 600.0), Size::new(360.0, 180.0));
 
 /// WMDE: app id of the file operations window.
 ///
@@ -104,11 +108,12 @@ const PREVIEW_WINDOW: WindowPreset =
 /// entry, the icon, this constant, and the tiling exception in wmde-comp.
 pub const OPERATIONS_APP_ID: &str = "fun.wmde.files.operations";
 
-/// WMDE: shape of the file operations window. Resizable, because a second copy started while
-/// the first one runs adds a row rather than a window; no maximize, because there is nothing
-/// there to fill a screen with.
-const OPERATIONS_WINDOW: WindowPreset =
-    WindowPreset::utility(Size::new(520.0, 220.0), Size::new(380.0, 160.0));
+/// WMDE: the file operations window. A second copy started while the first one runs adds a row
+/// to it rather than a window. The template leaves its closing to the application: Alt+F4 asks
+/// the same question the close button does.
+const OPERATIONS_WINDOW: WindowType = WindowType::Template(Template::Progress {
+    size: Size::new(520.0, 220.0),
+});
 
 /// WMDE: how long an operation has to run before it is worth a window of its own. Copying a
 /// single small file finishes well inside this, and the window never appears.
@@ -539,11 +544,9 @@ pub enum Message {
     UndoTrashStart(Vec<TrashItem>),
     WindowClose,
     WindowCloseRequested(window::Id),
-    WindowCloseId(window::Id),
-    WindowDrag(window::Id),
+    /// WMDE: the title bar of a secondary window was used.
+    Window(window::Id, WindowAction),
     WindowMaximize(window::Id, bool),
-    WindowMinimize(window::Id),
-    WindowToggleMaximize(window::Id),
     WindowNew,
     ZoomDefault(Option<Entity>),
     ZoomIn(Option<Entity>),
@@ -2900,12 +2903,7 @@ impl App {
             return Task::none();
         }
 
-        let mut settings = OPERATIONS_WINDOW.settings(OPERATIONS_APP_ID);
-        // Without this the toolkit closes the window itself on a compositor close request and
-        // the application is only told afterwards, so Alt+F4 would walk straight past the
-        // question the close button asks.
-        settings.exit_on_close_request = false;
-        let (id, task) = window::open(settings);
+        let (id, task) = window::open(OPERATIONS_WINDOW.settings(OPERATIONS_APP_ID));
         self.windows.insert(id, Window::new(WindowKind::Operations));
         self.operations_window = Some(id);
         self.operations_confirm_cancel = false;
@@ -3409,7 +3407,6 @@ impl Application for App {
                 core.window.show_context = flags.config.show_details;
                 // WMDE: edge-to-edge body (drop libcosmic's border_padding around content)
                 core.window.content_container = false;
-                core.window.title_bar = cosmic::app::TitleBar::Tabs;
             }
             Mode::Desktop => {
                 core.window.content_container = false;
@@ -3812,7 +3809,7 @@ impl Application for App {
         // WMDE: this fires from `Action::SurfaceClosed`, after the window is already gone -
         // it reports a close, it cannot refuse one. The operations window asks its question
         // from `Message::WindowCloseRequest` instead, which is delivered while the window
-        // still exists because its settings carry `exit_on_close_request: false`.
+        // still exists because its type sets `exit_on_close_request: false`.
         Some(Message::WindowCloseRequested(id))
     }
 
@@ -6004,8 +6001,8 @@ impl Application for App {
                     ]);
                 }
             }
-            Message::WindowCloseId(id) => {
-                return window::close(id);
+            Message::Window(id, action) => {
+                return self.core.window_action(id, action);
             }
             Message::WindowCloseRequested(id) => {
                 self.remove_window(&id);
@@ -6020,15 +6017,6 @@ impl Application for App {
                 } else if self.core.main_window_id() == Some(id) {
                     return self.update(Message::WindowClose);
                 }
-            }
-            Message::WindowDrag(id) => {
-                return self.core.drag(Some(id));
-            }
-            Message::WindowToggleMaximize(id) => {
-                return self.core.toggle_maximize(Some(id));
-            }
-            Message::WindowMinimize(id) => {
-                return self.core.minimize(Some(id));
             }
             Message::WindowMaximize(id, maximized) => {
                 return window::maximize(id, maximized);
@@ -6777,14 +6765,13 @@ impl Application for App {
 
                 // WMDE: localized title; the body says what was being done and why it failed,
                 // as the operations window does, not a debug dump of the operation.
-                widget::dialog()
-                    .title(fl!("failed-operation"))
-                    .body(wmde_failed_operation_text(operation, controller, err))
-                    .icon(icon::from_name("dialog-error").size(64))
-                    //TODO: retry action
-                    .primary_action(
-                        widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
-                    )
+                //TODO: retry action
+                return Some(
+                    widget::alert(fl!("failed-operation"), Message::DialogCancel)
+                        .body(wmde_failed_operation_text(operation, controller, err))
+                        .icon(icon::from_name("dialog-error").size(64))
+                        .into(),
+                );
             }
             DialogPage::FailedOperations(ids) => {
                 let errors: Vec<String> = ids
@@ -6798,14 +6785,13 @@ impl Application for App {
                     .collect();
 
                 // WMDE: localized title.
-                widget::dialog()
-                    .title(fl!("failed-operations"))
-                    .body(errors.join("\n\n"))
-                    .icon(icon::from_name("dialog-error").size(64))
-                    //TODO: retry action
-                    .primary_action(
-                        widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
-                    )
+                //TODO: retry action
+                return Some(
+                    widget::alert(fl!("failed-operations"), Message::DialogCancel)
+                        .body(errors.join("\n\n"))
+                        .icon(icon::from_name("dialog-error").size(64))
+                        .into(),
+                );
             }
             DialogPage::MountError {
                 mounter_key: _,
@@ -7640,13 +7626,8 @@ impl Application for App {
                     return VIEW_OPTIONS_WINDOW.view(
                         &self.core,
                         id,
-                        Chrome::normal(
-                            fl!("window-view-options"),
-                            Message::WindowCloseId(id),
-                            Message::WindowDrag(id),
-                            Message::WindowMinimize(id),
-                            Message::WindowToggleMaximize(id),
-                        ),
+                        fl!("window-view-options"),
+                        move |action| Message::Window(id, action),
                         window_body(self.desktop_view_options()),
                     );
                 }
@@ -7658,13 +7639,8 @@ impl Application for App {
                     return PREVIEW_WINDOW.view(
                         &self.core,
                         id,
-                        Chrome::normal(
-                            fl!("window-preview"),
-                            Message::WindowCloseId(id),
-                            Message::WindowDrag(id),
-                            Message::WindowMinimize(id),
-                            Message::WindowToggleMaximize(id),
-                        ),
+                        fl!("window-preview"),
+                        move |action| Message::Window(id, action),
                         window_body(
                             self.preview(entity_opt, kind, false)
                                 .map(|x| Message::TabMessage(*entity_opt, x)),
@@ -7680,14 +7656,12 @@ impl Application for App {
                     return OPERATIONS_WINDOW.view(
                         &self.core,
                         id,
-                        // The dialog title bar: a progress window has nothing to fill a screen
-                        // with. The close button asks before it acts, so it carries a message
-                        // of its own instead of the usual `WindowCloseId`.
-                        Chrome::dialog(
-                            self.operations_title(),
-                            Message::OperationsCloseRequested,
-                            Message::WindowDrag(id),
-                        ),
+                        self.operations_title(),
+                        // The close button asks before it acts.
+                        move |action| match action {
+                            WindowAction::Close => Message::OperationsCloseRequested,
+                            action => Message::Window(id, action),
+                        },
                         window_body(body),
                     );
                 }

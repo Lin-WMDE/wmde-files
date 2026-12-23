@@ -453,7 +453,6 @@ clear-search = Очистити пошук
 ## WMDE: file chooser
 wmde-open-title = Відкрити
 wmde-file-not-found = Файл не знайдено. Перевірте імʼя файлу й повторіть спробу.
-wmde-ok = Гаразд
 folder-access-denied = Немає доступу до цієї теки
 
 ## WMDE: failed file operations

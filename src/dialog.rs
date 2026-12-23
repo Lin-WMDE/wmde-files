@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use cosmic::app::cosmic::Cosmic;
-use cosmic::app::{Core, Task, context_drawer};
+use cosmic::app::{Core, Task, Template, WindowType, context_drawer};
 use cosmic::cosmic_config::ConfigSet;
 use cosmic::iced::core::SmolStr;
 use cosmic::iced::core::widget::operation;
@@ -12,9 +12,7 @@ use cosmic::iced::keyboard::{Event as KeyEvent, Key, Modifiers};
 use cosmic::iced::platform_specific::shell::{self as iced_winit, SurfaceIdWrapper};
 use cosmic::iced::widget::scrollable;
 use cosmic::iced::widget::scrollable::AbsoluteOffset;
-use cosmic::iced::{
-    self, Alignment, Event, Length, Size, Subscription, event, mouse, stream, window,
-};
+use cosmic::iced::{self, Alignment, Event, Length, Subscription, event, mouse, stream, window};
 use cosmic::widget::menu::key_bind::Modifier;
 use cosmic::widget::menu::{Action as MenuAction, KeyBind};
 use cosmic::widget::{self, Operation, segmented_button};
@@ -48,6 +46,9 @@ use crate::tab::{self, HeadingOptions, Tab};
 use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
 use crate::{fl, home_dir, menu, mime_icon};
 use cosmic::wmde_sidebar as sidebar;
+
+/// WMDE: the window a file or a folder is chosen in.
+const DIALOG_WINDOW: WindowType = WindowType::Template(Template::FilePicker);
 
 #[derive(Clone, Debug)]
 pub struct DialogMessage(cosmic::Action<Message>);
@@ -284,19 +285,10 @@ impl<M: Send + 'static> Dialog<M> {
         let (config_handler, config) = Config::load();
         let (state_handler, state) = State::load();
 
-        let mut settings = window::Settings {
-            decorations: false,
-            exit_on_close_request: false,
-            min_size: Some(Size::new(360.0, 180.0)),
-            resizable: true,
-            size: Size::new(1024.0, 640.0),
-            transparent: true,
-            ..Default::default()
-        };
+        let mut settings = DIALOG_WINDOW.settings(&dialog_settings.app_id);
 
         #[cfg(target_os = "linux")]
         {
-            settings.platform_specific.application_id = dialog_settings.app_id;
             // The modal hint goes out only with a parent that resolves.
             settings.platform_specific.modal =
                 dialog_settings.parent.is_some() || dialog_settings.foreign_parent.is_some();
@@ -1421,9 +1413,9 @@ impl Application for App {
     /// Creates the application, and optionally emits command on initialize.
     fn init(mut core: Core, flags: Self::Flags) -> (Self, Task<Message>) {
         core.window.context_is_overlay = false;
-        // WMDE: the dialog title bar. Its close button goes through `on_app_exit`, which
-        // answers the request with a cancel.
-        core.window.title_bar = cosmic::app::TitleBar::Dialog;
+        // WMDE: the main window of this `Core` is the one `Dialog::new` opened. Its close
+        // button goes through `on_app_exit`, which answers the request with a cancel.
+        core.window.window_type = DIALOG_WINDOW;
 
         let title = flags.kind.title();
         let accept_label = flags.kind.accept_label();
@@ -1606,22 +1598,23 @@ impl Application for App {
                 .secondary_action(
                     widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                 ),
-            DialogPage::WmdeNotFound { name } => widget::dialog()
-                .title(name.as_str())
-                .icon(widget::icon::from_name("dialog-warning").size(64))
-                .body(fl!("wmde-file-not-found"))
-                .primary_action(
-                    widget::button::suggested(fl!("wmde-ok"))
-                        .on_press(Message::DialogCancel)
-                        .id(WMDE_NOT_FOUND_BUTTON_ID.clone()),
-                ),
-            DialogPage::WmdeMountError { error } => widget::dialog()
-                .title(fl!("mount-error"))
-                .icon(widget::icon::from_name("dialog-error").size(64))
-                .body(error.as_str())
-                .primary_action(
-                    widget::button::suggested(fl!("wmde-ok")).on_press(Message::DialogCancel),
-                ),
+            DialogPage::WmdeNotFound { name } => {
+                return Some(
+                    widget::alert(name.as_str(), Message::DialogCancel)
+                        .icon(widget::icon::from_name("dialog-warning").size(64))
+                        .body(fl!("wmde-file-not-found"))
+                        .id(WMDE_NOT_FOUND_BUTTON_ID.clone())
+                        .into(),
+                );
+            }
+            DialogPage::WmdeMountError { error } => {
+                return Some(
+                    widget::alert(fl!("mount-error"), Message::DialogCancel)
+                        .icon(widget::icon::from_name("dialog-error").size(64))
+                        .body(error.as_str())
+                        .into(),
+                );
+            }
             DialogPage::WmdeMountAuth(auth, auth_tx) => self.wmde_mount_auth_view(auth, auth_tx),
         };
 
@@ -1785,8 +1778,8 @@ impl Application for App {
                 self.result_opt = Some(DialogResult::Cancel);
                 return window::close(self.flags.window_id);
             }
-            // WMDE: Alt+F4 or the panel's close on the dialog window. The window opts out of
-            // closing itself (`exit_on_close_request: false`), so without this nothing closed
+            // WMDE: Alt+F4 or the panel's close on the dialog window. Its type leaves closing to
+            // the application (`exit_on_close_request: false`), so without this nothing closed
             // it in the portal or the editors. The listener hears every window of the host
             // process, hence the id check.
             Message::CloseRequested(window_id) => {

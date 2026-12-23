@@ -452,7 +452,6 @@ clear-search = Clear search
 ## WMDE: file chooser
 wmde-open-title = Open
 wmde-file-not-found = File not found. Check the file name and try again.
-wmde-ok = OK
 folder-access-denied = You do not have access to this folder
 
 ## WMDE: failed file operations
