@@ -457,3 +457,7 @@ folder-access-denied = You do not have access to this folder
 ## WMDE: failed file operations
 failed-operation = Operation failed
 failed-operations = Operations failed
+error-permission-denied = You do not have permission to do this
+error-read-only-filesystem = The filesystem is read-only
+error-not-found = The file or folder was not found
+error-name-too-long = The name is too long

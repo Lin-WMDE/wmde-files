@@ -75,7 +75,7 @@ use crate::mounter::{
 };
 use crate::operation::{
     Controller, Counts, Operation, OperationError, OperationSelection, ReplaceResult,
-    copy_unique_path,
+    copy_unique_path, rename_problem,
 };
 use crate::spawn_detached::spawn_detached;
 use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
@@ -7311,34 +7311,17 @@ impl Application for App {
                     fl!("rename-file")
                 });
 
+                // WMDE: the operation makes the same check.
                 let complete_maybe = if name.is_empty() {
                     None
-                } else if name == "." || name == ".." {
-                    dialog = dialog.tertiary_action(widget::text::body(fl!(
-                        "name-invalid",
-                        filename = name.as_str()
-                    )));
-                    None
-                } else if name.contains('/') {
-                    dialog = dialog.tertiary_action(widget::text::body(fl!("name-no-slashes")));
+                } else if let Some(problem) = rename_problem(from, name) {
+                    dialog = dialog.tertiary_action(widget::text::body(problem));
                     None
                 } else {
-                    let path = parent.join(name);
-                    if *from != path && path.exists() {
-                        if path.is_dir() {
-                            dialog = dialog
-                                .tertiary_action(widget::text::body(fl!("folder-already-exists")));
-                        } else {
-                            dialog = dialog
-                                .tertiary_action(widget::text::body(fl!("file-already-exists")));
-                        }
-                        None
-                    } else {
-                        if name.starts_with('.') {
-                            dialog = dialog.tertiary_action(widget::text::body(fl!("name-hidden")));
-                        }
-                        Some(Message::DialogComplete)
+                    if name.starts_with('.') {
+                        dialog = dialog.tertiary_action(widget::text::body(fl!("name-hidden")));
                     }
+                    Some(Message::DialogComplete)
                 };
 
                 dialog
