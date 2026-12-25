@@ -6,7 +6,6 @@
   <project_group>WMDE</project_group>
   <developer_name>WMDE</developer_name>
   <!-- Forked from pop-os/cosmic-files; originally created by System76 (jeremy@system76.com) -->
-  <update_contact>jeremy@system76.com</update_contact>
   <url type="homepage">https://wmde.fun</url>
   <url type="bugtracker">https://github.com/Lin-WMDE/wmde-desktop/issues</url>
   <name>Files</name>
