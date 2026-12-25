@@ -73,6 +73,7 @@ use crate::mime_app::{self, MimeApp, MimeAppCache, MimeAppMatch};
 use crate::mounter::{
     MOUNTERS, MounterAuth, MounterItem, MounterItems, MounterKey, MounterMessage,
 };
+use crate::mouse_area::MouseArea;
 use crate::operation::{
     Controller, Counts, Operation, OperationError, OperationSelection, ReplaceResult,
     copy_unique_path, rename_problem,
@@ -393,10 +394,10 @@ pub enum NavMenuAction {
 }
 
 impl MenuAction for NavMenuAction {
-    type Message = cosmic::Action<Message>;
+    type Message = Message;
 
     fn message(&self) -> Self::Message {
-        cosmic::Action::App(Message::NavMenuAction(*self))
+        Message::NavMenuAction(*self)
     }
 }
 
@@ -831,6 +832,9 @@ pub struct App {
     // reads the trash directories, which must not happen on every render (same reason
     // tab::wmde_location_icon uses a static handle). Refreshed on RescanTrash.
     wmde_trash_empty: bool,
+    // WMDE: does the history of recent files hold anything? Read from its file when the menu of
+    // that sidebar row is asked for, not on every render.
+    wmde_has_recents: bool,
     must_save_sort_names: bool,
     network_drive_connecting: Option<(MounterKey, String)>,
     network_drive_input: String,
@@ -2132,7 +2136,12 @@ impl App {
     // WMDE: recompute the fixed local disks and cached per-drive disk usage. Called on startup
     // and on mount changes, NOT on every render.
     fn wmde_refresh_disk_usage(&mut self) {
-        (self.wmde_local_disks, self.wmde_disk_usage) = wmde_scan_drives(&self.mounter_items);
+        let (disks, usage) = wmde_scan_drives(&self.mounter_items);
+        self.wmde_disk_usage = usage;
+        if disks != self.wmde_local_disks {
+            self.wmde_local_disks = disks;
+            self.update_nav_model();
+        }
     }
 
     // WMDE: statvfs the current tab's real path once, so the status bar shows the correct
@@ -2170,6 +2179,17 @@ impl App {
                 Message::DndEnterNav,
                 Message::DndExitNav,
             );
+        // WMDE: a right press names the row the menu is for; the menu itself is one for the
+        // whole sidebar, see the end of this function.
+        let with_menu = |row: Element<'static, Message>,
+                         location: &Location,
+                         bookmark: bool|
+         -> Element<'static, Message> {
+            let entity = self.wmde_nav_row(location, bookmark);
+            MouseArea::new(row)
+                .on_right_press(move |_| Message::NavBarContext(entity))
+                .into()
+        };
         let mut col = widget::column::with_capacity(self.config.favorites.len() + 8)
             .spacing(space_xxxs)
             .padding(sidebar::column_padding());
@@ -2188,15 +2208,7 @@ impl App {
             let after = shown
                 .get(n + 1)
                 .map_or(self.config.favorites.len(), |(next, ..)| *next);
-            let name = if matches!(favorite, Favorite::Home) {
-                fl!("home")
-            } else if let Favorite::Network { name, .. } = favorite {
-                name.clone()
-            } else if let Some(file_name) = path.file_name().and_then(|x| x.to_str()) {
-                file_name.to_string()
-            } else {
-                fl!("filesystem")
-            };
+            let name = favorite.display_name().unwrap_or_else(|| fl!("filesystem"));
             let ic = if path.is_dir() {
                 crate::item::folder_icon(&path, 16)
             } else {
@@ -2212,7 +2224,11 @@ impl App {
                 _ => Location::Path(path.clone()),
             };
             col = col.push(sidebar::drop_bookmark(
-                wmde_sidebar_entry(ic, name, location.clone(), selected),
+                with_menu(
+                    wmde_sidebar_entry(ic, name, location.clone(), selected),
+                    &location,
+                    true,
+                ),
                 path.is_dir().then_some(SidebarDrop::Into(location)),
                 SidebarDrop::Insert(index),
                 SidebarDrop::Insert(after),
@@ -2223,24 +2239,32 @@ impl App {
         }
 
         if self.config.show_recents {
-            col = col.push(wmde_sidebar_entry(
-                sidebar::named("document-open-recent"),
-                fl!("recents"),
-                Location::Recents,
-                active_location == Some(&Location::Recents),
+            col = col.push(with_menu(
+                wmde_sidebar_entry(
+                    sidebar::named("document-open-recent"),
+                    fl!("recents"),
+                    Location::Recents,
+                    active_location == Some(&Location::Recents),
+                ),
+                &Location::Recents,
+                false,
             ));
         }
 
         col = col.push(sidebar::drop_row(
-            wmde_sidebar_entry(
-                sidebar::named(if self.wmde_trash_empty {
-                    "user-trash"
-                } else {
-                    "user-trash-full"
-                }),
-                fl!("trash"),
-                Location::Trash,
-                active_location == Some(&Location::Trash),
+            with_menu(
+                wmde_sidebar_entry(
+                    sidebar::named(if self.wmde_trash_empty {
+                        "user-trash"
+                    } else {
+                        "user-trash-full"
+                    }),
+                    fl!("trash"),
+                    Location::Trash,
+                    active_location == Some(&Location::Trash),
+                ),
+                &Location::Trash,
+                false,
             ),
             SidebarDrop::Into(Location::Trash),
             hover,
@@ -2333,6 +2357,7 @@ impl App {
                     usage,
                 )
             };
+            let entry = with_menu(entry, &location, false);
             sidebar::drop_row(entry, SidebarDrop::Into(location), hover, &drops)
         };
 
@@ -2365,24 +2390,158 @@ impl App {
                 |t| matches!(&t.location, Location::Network(uri, ..) if uri == "network:///"),
             );
             col = col.push(sidebar::header(fl!("networks")));
-            col = col.push(wmde_sidebar_entry(
-                sidebar::named("network-workgroup"),
-                fl!("browse-network"),
-                Location::Network("network:///".to_string(), fl!("networks"), None),
-                net_selected,
+            let location = Location::Network("network:///".to_string(), fl!("networks"), None);
+            col = col.push(with_menu(
+                wmde_sidebar_entry(
+                    sidebar::named("network-workgroup"),
+                    fl!("browse-network"),
+                    location.clone(),
+                    net_selected,
+                ),
+                &location,
+                false,
             ));
             for (name, ic, location, path, ejectable) in shares {
                 col = col.push(drive_row(name, ic, location, path, ejectable));
             }
         }
 
-        widget::scrollable(col)
-            .height(Length::Fill)
-            .width(Length::Fixed(sidebar::WIDTH))
-            .into()
+        // WMDE: the menu wraps the scrollable, not its rows, so that it opens at the pointer in
+        // a scrolled sidebar too. A right press beside the rows leaves it nothing to show.
+        let rows = MouseArea::new(
+            widget::scrollable(col)
+                .height(Length::Fill)
+                .width(Length::Fixed(sidebar::WIDTH)),
+        )
+        .on_right_press(|_| Message::NavBarContext(Entity::null()));
+        let mut menu = widget::context_menu(rows, self.wmde_sidebar_menu())
+            .item_width(widget::menu::ItemWidth::Uniform(360))
+            .on_surface_action(Message::Surface);
+        if let Some(window_id) = self.core.main_window_id() {
+            menu = menu.window_id(window_id);
+        }
+        menu.into()
+    }
+
+    /// WMDE: the row of `nav_model` behind a sidebar row. A bookmark and a drive can share a
+    /// location, so `bookmark` says which of the two it is.
+    fn wmde_nav_row(&self, location: &Location, bookmark: bool) -> Entity {
+        self.nav_model
+            .iter()
+            .find(|&entity| {
+                self.nav_model.data::<Location>(entity) == Some(location)
+                    && self.nav_model.data::<FavoriteIndex>(entity).is_some() == bookmark
+            })
+            .unwrap_or_else(Entity::null)
+    }
+
+    /// WMDE: the right-button menu of the sidebar row last pressed (`Message::NavBarContext`),
+    /// `None` when the press was not on a row that has one.
+    fn wmde_sidebar_menu(&self) -> Option<Vec<widget::menu::Tree<Message>>> {
+        use widget::menu::Item;
+
+        let entity = self.nav_bar_context_id;
+        let location = self.nav_model.data::<Location>(entity)?;
+        let path_opt = location.path_opt();
+
+        let mut groups = Vec::with_capacity(5);
+        groups.push(if path_opt.is_some_and(|path| path.is_file()) {
+            vec![
+                Item::Button(fl!("open"), None, NavMenuAction::Open(entity)),
+                Item::Button(fl!("menu-open-with"), None, NavMenuAction::OpenWith(entity)),
+            ]
+        } else {
+            vec![
+                Item::Button(
+                    fl!("open-in-new-tab"),
+                    None,
+                    NavMenuAction::OpenInNewTab(entity),
+                ),
+                Item::Button(
+                    fl!("open-in-new-window"),
+                    None,
+                    NavMenuAction::OpenInNewWindow(entity),
+                ),
+            ]
+        });
+        if let Some(path) = path_opt {
+            let selected_dir = usize::from(path.is_dir());
+            groups.push(
+                self.config
+                    .context_actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, action)| action.matches_selection(1, selected_dir))
+                    .map(|(i, action)| {
+                        Item::Button(
+                            action.name.clone(),
+                            None,
+                            NavMenuAction::RunContextAction(entity, i),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        if matches!(location, Location::Path(..)) {
+            groups.push(vec![Item::Button(
+                fl!("show-details"),
+                None,
+                NavMenuAction::Preview(entity),
+            )]);
+        }
+        if self.nav_model.data::<FavoriteIndex>(entity).is_some() {
+            groups.push(vec![
+                Item::Button(
+                    fl!("change-sidebar-label"),
+                    None,
+                    NavMenuAction::ChangeSidebarLabel(entity),
+                ),
+                Item::Button(
+                    fl!("remove-from-sidebar"),
+                    None,
+                    NavMenuAction::RemoveFromSidebar(entity),
+                ),
+            ]);
+        }
+        if matches!(location, Location::Recents) && self.wmde_has_recents {
+            groups.push(vec![Item::Button(
+                fl!("clear-recents-history"),
+                None,
+                NavMenuAction::ClearRecents,
+            )]);
+        }
+        if matches!(location, Location::Trash) && !self.wmde_trash_empty {
+            groups.push(vec![Item::Button(
+                fl!("empty-trash"),
+                None,
+                NavMenuAction::EmptyTrash,
+            )]);
+        }
+
+        let mut items = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !items.is_empty() {
+                items.push(Item::Divider);
+            }
+            items.extend(group);
+        }
+        Some(widget::menu::items(&HashMap::new(), items))
     }
 
     fn update_nav_model(&mut self) {
+        // WMDE: the new model numbers its rows afresh, so the row an open menu belongs to is
+        // looked up again below.
+        let menu_row = self
+            .nav_model
+            .data::<Location>(self.nav_bar_context_id)
+            .cloned()
+            .map(|location| {
+                let bookmark = self
+                    .nav_model
+                    .data::<FavoriteIndex>(self.nav_bar_context_id)
+                    .is_some();
+                (location, bookmark)
+            });
         let mut nav_model = segmented_button::ModelBuilder::default();
 
         if self.config.show_recents {
@@ -2475,7 +2634,16 @@ impl App {
             });
         }
 
+        // WMDE: the disks the sidebar lists that no mounter reports.
+        let root = PathBuf::from("/");
+        let disks = self.wmde_local_disks.iter().map(|disk| &disk.mount_point);
+        for path in std::iter::once(&root).chain(disks) {
+            nav_model = nav_model.insert(|b| b.data(Location::Path(path.clone())));
+        }
         self.nav_model = nav_model.build();
+        self.nav_bar_context_id = menu_row.map_or_else(Entity::null, |(location, bookmark)| {
+            self.wmde_nav_row(&location, bookmark)
+        });
 
         let tab_entity = self.tab_model.active();
         if let Some(tab) = self.tab_model.data::<Tab>(tab_entity) {
@@ -3749,6 +3917,7 @@ impl Application for App {
             wmde_local_disks: Vec::new(),
             wmde_loc_disk: None,
             wmde_trash_empty: Trash::is_empty(),
+            wmde_has_recents: false,
             must_save_sort_names: false,
             network_drive_connecting: None,
             network_drive_input: String::new(),
@@ -3839,107 +4008,6 @@ impl Application for App {
     fn nav_bar(&self) -> Option<Element<'_, cosmic::Action<Self::Message>>> {
         // WMDE: sidebar is custom-rendered in view()
         None
-    }
-
-    fn nav_context_menu(&self) -> Option<Vec<widget::menu::Tree<cosmic::Action<Self::Message>>>> {
-        let items = self.nav_model.iter().map(|entity| {
-            let favorite_index_opt = self.nav_model.data::<FavoriteIndex>(entity);
-            let location_opt = self.nav_model.data::<Location>(entity);
-
-            let mut items: Vec<widget::menu::Item<NavMenuAction, String>> = Vec::with_capacity(7);
-
-            if location_opt
-                .and_then(Location::path_opt)
-                .is_some_and(|x| x.is_file())
-            {
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("open"),
-                    None,
-                    NavMenuAction::Open(entity),
-                ));
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("menu-open-with"),
-                    None,
-                    NavMenuAction::OpenWith(entity),
-                ));
-            } else {
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("open-in-new-tab"),
-                    None,
-                    NavMenuAction::OpenInNewTab(entity),
-                ));
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("open-in-new-window"),
-                    None,
-                    NavMenuAction::OpenInNewWindow(entity),
-                ));
-            }
-            if let Some(path) = location_opt.and_then(Location::path_opt) {
-                let selected_dir = usize::from(path.is_dir());
-                let action_items: Vec<_> = self
-                    .config
-                    .context_actions
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, action)| action.matches_selection(1, selected_dir))
-                    .map(|(i, action)| {
-                        cosmic::widget::menu::Item::Button(
-                            action.name.clone(),
-                            None,
-                            NavMenuAction::RunContextAction(entity, i),
-                        )
-                    })
-                    .collect();
-
-                if !action_items.is_empty() {
-                    items.push(cosmic::widget::menu::Item::Divider);
-                    items.extend(action_items);
-                }
-            }
-            items.push(cosmic::widget::menu::Item::Divider);
-            if matches!(location_opt, Some(Location::Path(..))) {
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("show-details"),
-                    None,
-                    NavMenuAction::Preview(entity),
-                ));
-            }
-            items.push(cosmic::widget::menu::Item::Divider);
-            if favorite_index_opt.is_some() {
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("change-sidebar-label"),
-                    None,
-                    NavMenuAction::ChangeSidebarLabel(entity),
-                ));
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("remove-from-sidebar"),
-                    None,
-                    NavMenuAction::RemoveFromSidebar(entity),
-                ));
-            }
-
-            if matches!(location_opt, Some(Location::Recents)) && has_recents() {
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("clear-recents-history"),
-                    None,
-                    NavMenuAction::ClearRecents,
-                ));
-            }
-
-            if matches!(location_opt, Some(Location::Trash)) && !Trash::is_empty() {
-                items.push(cosmic::widget::menu::Item::Button(
-                    fl!("empty-trash"),
-                    None,
-                    NavMenuAction::EmptyTrash,
-                ));
-            }
-            items
-        });
-
-        Some(cosmic::widget::menu::nav_context(
-            &HashMap::new(),
-            items.collect(),
-        ))
     }
 
     fn nav_model(&self) -> Option<&segmented_button::SingleSelectModel> {
@@ -6526,6 +6594,9 @@ impl Application for App {
             }
             Message::NavBarContext(entity) => {
                 self.nav_bar_context_id = entity;
+                if self.nav_model.data::<Location>(entity) == Some(&Location::Recents) {
+                    self.wmde_has_recents = has_recents();
+                }
 
                 let tab_entity = self.tab_model.active();
                 if let Some(tab) = self.tab_model.data_mut::<Tab>(tab_entity) {
