@@ -3097,6 +3097,27 @@ impl App {
                     .any(|window| matches!(window.kind, WindowKind::Dialogs(_))))
     }
 
+    /// WMDE: brings the window with an operation's question to the front when the user is in the
+    /// operations window: the operation stands still until the question is answered. The user of
+    /// another window is left alone.
+    ///
+    /// On the desktop the first question opens a window, and a new window is in front anyway.
+    fn raise_question(&self) -> Task<Message> {
+        if self.operations_window.is_none() || self.core.focused_window() != self.operations_window
+        {
+            return Task::none();
+        }
+        self.core
+            .main_window_id()
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .find(|(_, window)| matches!(window.kind, WindowKind::Dialogs(_)))
+                    .map(|(id, _)| *id)
+            })
+            .map_or_else(Task::none, window::gain_focus)
+    }
+
     /// WMDE: opens the operations window if there is still something to show in it.
     fn wmde_operations_open(&mut self) -> Task<Message> {
         if self.operations_window.is_some() || self.wmde_progress_summary().is_none() {
@@ -4527,7 +4548,13 @@ impl Application for App {
                 }
             }
             Message::DialogPush(dialog_page, focused_id) => {
-                return self.push_dialog(dialog_page, focused_id);
+                let asks = matches!(dialog_page, DialogPage::Replace { .. });
+                let task = self.push_dialog(dialog_page, focused_id);
+                return if asks {
+                    Task::batch([task, self.raise_question()])
+                } else {
+                    task
+                };
             }
             Message::DialogUpdate(dialog_page) => {
                 self.dialog_pages.update_front(dialog_page);
