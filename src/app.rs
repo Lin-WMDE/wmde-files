@@ -417,6 +417,8 @@ pub enum Message {
     DesktopConfig(DesktopConfig),
     DesktopViewOptions,
     DesktopDialogs(bool),
+    /// WMDE: the window of the desktop's dialogs is there and can be given the keyboard.
+    DesktopDialogsOpened,
     DialogCancel,
     DialogComplete,
     Eject,
@@ -888,6 +890,47 @@ impl App {
             Task::batch([t, focus(focus_id)])
         } else {
             t
+        }
+    }
+
+    /// WMDE: gives the keyboard to the dialog the desktop shows.
+    ///
+    /// On the desktop a dialog gets a window of its own, and focus asked for along with the
+    /// dialog comes before that window and is lost. The window asks again once it is open.
+    fn focus_desktop_dialog(&self) -> Task<Message> {
+        let Some(page) = self.dialog_pages.front() else {
+            return Task::none();
+        };
+        match page {
+            DialogPage::NetworkAuth { .. }
+            | DialogPage::NewItem { .. }
+            | DialogPage::OpenWith { .. } => {
+                widget::text_input::focus(self.dialog_text_input.clone())
+            }
+            DialogPage::ChangeSidebarLabel { .. } => Task::batch([
+                widget::text_input::focus(self.dialog_text_input.clone()),
+                widget::text_input::select_all(self.dialog_text_input.clone()),
+            ]),
+            DialogPage::RenameItem { name, .. } => Task::batch([
+                widget::text_input::focus(self.dialog_text_input.clone()),
+                widget::text_input::select_until_last(self.dialog_text_input.clone(), name, '.'),
+            ]),
+            DialogPage::EmptyTrash => focus(EMPTY_TRASH_BUTTON_ID.clone()),
+            DialogPage::MountError { .. } => focus(MOUNT_ERROR_TRY_AGAIN_BUTTON_ID.clone()),
+            DialogPage::RunContextAction { .. } => focus(CONFIRM_CONTEXT_ACTION_BUTTON_ID.clone()),
+            DialogPage::PermanentlyDelete { .. } => focus(PERMANENT_DELETE_BUTTON_ID.clone()),
+            DialogPage::DeleteTrash { .. } => focus(DELETE_TRASH_BUTTON_ID.clone()),
+            DialogPage::Replace { .. } => focus(REPLACE_BUTTON_ID.clone()),
+            DialogPage::SetExecutableAndLaunch { .. } => {
+                focus(SET_EXECUTABLE_AND_LAUNCH_CONFIRM_BUTTON_ID.clone())
+            }
+            DialogPage::FavoritePathError { .. } => {
+                focus(FAVORITE_PATH_ERROR_REMOVE_BUTTON_ID.clone())
+            }
+            // An alert answers Enter by itself, the network error names no button.
+            DialogPage::FailedOperation(_)
+            | DialogPage::FailedOperations(_)
+            | DialogPage::NetworkError { .. } => Task::none(),
         }
     }
 
@@ -4317,7 +4360,8 @@ impl Application for App {
                         let (id, command) = window::open(settings);
                         self.windows
                             .insert(id, Window::new(WindowKind::Dialogs(widget::Id::unique())));
-                        return command.map(|_id| cosmic::Action::None);
+                        return command
+                            .map(|_id| cosmic::action::app(Message::DesktopDialogsOpened));
                     }
 
                     let tasks = self
@@ -4327,6 +4371,9 @@ impl Application for App {
                         .map(|(id, _)| window::close(*id));
                     return Task::batch(tasks);
                 }
+            }
+            Message::DesktopDialogsOpened => {
+                return self.focus_desktop_dialog();
             }
             Message::DialogCancel => {
                 if let Some((_page, task)) = self.dialog_pages.pop_front() {
@@ -5611,10 +5658,14 @@ impl Application for App {
                 if let Some((dialog_page, task)) = self.dialog_pages.pop_front() {
                     match dialog_page {
                         DialogPage::Replace { tx, .. } => {
-                            return Task::future(async move {
-                                let _ = tx.send(replace_result).await;
-                                cosmic::action::none()
-                            });
+                            // WMDE: `task` closes the window the question has on the desktop.
+                            return Task::batch([
+                                task,
+                                Task::future(async move {
+                                    let _ = tx.send(replace_result).await;
+                                    cosmic::action::none()
+                                }),
+                            ]);
                         }
                         other => {
                             log::warn!("tried to send replace result to the wrong dialog");
