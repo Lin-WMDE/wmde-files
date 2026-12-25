@@ -271,6 +271,8 @@ pub struct Dialog<M> {
     cosmic: Cosmic<App>,
     mapper: fn(DialogMessage) -> M,
     on_result: Box<dyn Fn(DialogResult) -> M>,
+    // WMDE: the title the program was last told, see `share_title`.
+    shared_title: String,
 }
 
 impl<M: Send + 'static> Dialog<M> {
@@ -324,6 +326,7 @@ impl<M: Send + 'static> Dialog<M> {
                 cosmic,
                 mapper,
                 on_result: Box::new(on_result),
+                shared_title: String::new(),
             },
             Task::batch([
                 window_command.map(move |_id| {
@@ -341,11 +344,30 @@ impl<M: Send + 'static> Dialog<M> {
     pub fn set_title(&mut self, title: impl Into<String>) -> Task<M> {
         let mapper = self.mapper;
         self.cosmic.app.title = title.into();
-        self.cosmic
+        let command = self
+            .cosmic
             .app
             .update_title()
             .map(DialogMessage)
-            .map(move |message| cosmic::action::app(mapper(message)))
+            .map(move |message| cosmic::action::app(mapper(message)));
+        Task::batch([command, self.share_title()])
+    }
+
+    /// WMDE: tells the program the title of the dialog's window when it has changed.
+    ///
+    /// The runtime asks the `Core` of the program for the title of every window, and the dialog
+    /// has a `Core` of its own. `new` does not send the title: `set_title` right after it would
+    /// race with the default one.
+    fn share_title(&mut self) -> Task<M> {
+        let title = &self.cosmic.app.title;
+        if *title == self.shared_title {
+            return Task::none();
+        }
+        self.shared_title.clone_from(title);
+        Task::done(cosmic::Action::Cosmic(cosmic::app::Action::WindowTitle(
+            self.cosmic.app.flags.window_id,
+            title.clone(),
+        )))
     }
 
     pub fn set_accept_label(&mut self, accept_label: impl AsRef<str>) {
@@ -394,6 +416,7 @@ impl<M: Send + 'static> Dialog<M> {
             .update(message.0)
             .map(DialogMessage)
             .map(move |message| cosmic::action::app(mapper(message)));
+        let command = Task::batch([command, self.share_title()]);
         if let Some(result) = self.cosmic.app.result_opt.take() {
             #[cfg(feature = "wayland")]
             if !self.cosmic.surface_views.is_empty() {
