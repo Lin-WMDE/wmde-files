@@ -7,7 +7,7 @@ use cosmic::cosmic_config::ConfigSet;
 use cosmic::iced::core::SmolStr;
 use cosmic::iced::core::widget::operation;
 use cosmic::iced::futures::{self, SinkExt};
-use cosmic::iced::keyboard::key::{Named, Physical};
+use cosmic::iced::keyboard::key::Physical;
 use cosmic::iced::keyboard::{Event as KeyEvent, Key, Modifiers};
 use cosmic::iced::platform_specific::shell::{self as iced_winit, SurfaceIdWrapper};
 use cosmic::iced::widget::scrollable;
@@ -518,7 +518,6 @@ enum Message {
     DialogCancel,
     DialogComplete,
     DialogUpdate(DialogPage),
-    Escape,
     Filename(String),
     Filter(usize),
     Key(Modifiers, Key, Physical, Option<SmolStr>),
@@ -1906,7 +1905,6 @@ impl Application for App {
                     self.dialog_pages[0] = dialog_page;
                 }
             }
-            Message::Escape => return self.on_escape(),
             Message::Filename(new_filename) => {
                 self.filename_typed = true;
                 // Select based on filename
@@ -2537,13 +2535,9 @@ impl Application for App {
                     event::Status::Ignored => {
                         Some(Message::Key(modifiers, key, physical_key, text))
                     }
-                    event::Status::Captured => {
-                        if key == Key::Named(Named::Escape) {
-                            Some(Message::Escape)
-                        } else {
-                            None
-                        }
-                    }
+                    // WMDE: a captured Escape has closed a menu and is spent. One pressed in a
+                    // text field is not captured and reaches `on_escape` by itself.
+                    event::Status::Captured => None,
                 },
                 Event::Keyboard(KeyEvent::ModifiersChanged(modifiers)) => {
                     Some(Message::ModifiersChanged(modifiers))
