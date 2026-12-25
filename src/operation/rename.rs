@@ -48,7 +48,7 @@ pub(super) fn rename_to_free_name(from: &Path, to: &Path) -> io::Result<()> {
         let err = io::Error::last_os_error();
         match err.raw_os_error() {
             // Either the name is taken or only its case changes, or the filesystem cannot do
-            // it in one step. The check below tells which.
+            // it in one step. The checks below tell which.
             Some(libc::EEXIST | libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => (),
             _ => return Err(err),
         }
@@ -57,7 +57,37 @@ pub(super) fn rename_to_free_name(from: &Path, to: &Path) -> io::Result<()> {
     if name_taken(from, to) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
+    if from != to && fs::symlink_metadata(to).is_ok() {
+        return change_case(from, to);
+    }
     fs::rename(from, to)
+}
+
+/// Renames `from` to `to` when only the case of letters differs and both lead to one entry. On
+/// FAT the kernel takes the two for one name, reports success and changes nothing, so the entry
+/// goes through a third name.
+fn change_case(from: &Path, to: &Path) -> io::Result<()> {
+    let mut number = 1;
+    let between = loop {
+        // Close to the real name: this is what the file is left with if the disk goes away here.
+        let mut name = to.file_name().unwrap_or_default().to_owned();
+        name.push(format!(".{number}"));
+        let between = to.with_file_name(name);
+        match rename_to_free_name(from, &between) {
+            Ok(()) => break between,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && number < 100 => number += 1,
+            Err(err) => return Err(err),
+        }
+    };
+    rename_to_free_name(&between, to).inspect_err(|_| {
+        if let Err(err) = rename_to_free_name(&between, from) {
+            log::error!(
+                "failed to rename {} back to {}: {err}",
+                between.display(),
+                from.display()
+            );
+        }
+    })
 }
 
 /// What a failed rename to `to` is told as.
@@ -201,6 +231,40 @@ mod tests {
         assert!(rename_to_free_name(&from, &to).is_err());
 
         assert_eq!(fs::read_to_string(&to).unwrap(), "capital");
+    }
+
+    /// Two hard links of one file look like one entry of a filesystem that ignores case. The
+    /// second name is still in use, and both files stay as they were.
+    #[test]
+    fn a_hard_link_of_another_case_keeps_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("name"), dir.path().join("Name"));
+        fs::write(&from, "text").unwrap();
+        fs::hard_link(&from, &to).unwrap();
+
+        let err = rename_to_free_name(&from, &to).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(from.exists() && to.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn the_case_changes_through_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("name"), dir.path().join("Name"));
+        fs::write(&from, "text").unwrap();
+        fs::write(dir.path().join("Name.1"), "other").unwrap();
+
+        change_case(&from, &to).unwrap();
+
+        assert!(!from.exists());
+        assert_eq!(fs::read_to_string(&to).unwrap(), "text");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Name.1")).unwrap(),
+            "other"
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
