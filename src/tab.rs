@@ -355,6 +355,12 @@ pub fn set_mode_part(mode: u32, shift: u32, bits: u32) -> u32 {
     (mode & !(0o7 << shift)) | (bits << shift)
 }
 
+/// WMDE: the type every one of the items has, if there is one.
+fn common_mime<'a>(mut mimes: impl Iterator<Item = &'a Mime>) -> Option<Mime> {
+    let first = mimes.next()?;
+    mimes.all(|mime| mime == first).then(|| first.clone())
+}
+
 //TODO: replace with Path::has_trailing_sep when stable
 fn has_trailing_sep(path: &Path) -> bool {
     path.as_os_str()
@@ -4542,10 +4548,8 @@ impl Tab {
 
         let mut settings = Vec::new();
         // Only allow modifying open-with if all mime types are the same
-        if mime_types.len() == 1
-            && let Some(mime) = mime_types
-                .first()
-                .and_then(|(mime, _)| mime.parse::<Mime>().ok())
+        // WMDE: asked of the items: the counts above are by the name of the type, not the type.
+        if let Some(mime) = common_mime(selected_items.iter().map(|item| &item.mime))
             && let Some(mime_app_cache) = mime_app_cache_opt
         {
             let mime_apps = mime_app_cache.get_apps_for_mime(&mime, false);
@@ -5206,7 +5210,10 @@ mod tests {
     use tempfile::TempDir;
     use test_log::test;
 
-    use super::{ItemMetadata, ItemThumbnail, Location, Message, Tab, respond_to_scroll_direction};
+    use super::{
+        ItemMetadata, ItemThumbnail, Location, Message, Tab, common_mime,
+        respond_to_scroll_direction,
+    };
     use crate::app::test_utils::{
         NAME_LEN, NUM_DIRS, NUM_FILES, NUM_HIDDEN, NUM_NESTED, assert_eq_tab_path, empty_fs,
         eq_path_item, filter_dirs, read_dir_sorted, simple_fs, tab_click_new,
@@ -5716,6 +5723,14 @@ mod tests {
             "empty text file should produce NotImage (no read)"
         );
         Ok(())
+    }
+
+    #[test]
+    fn common_mime_needs_one_type() {
+        let (text, html) = (mime::TEXT_PLAIN, mime::TEXT_HTML);
+        assert_eq!(common_mime([&text, &text].into_iter()), Some(text.clone()));
+        assert_eq!(common_mime([&text, &html].into_iter()), None);
+        assert_eq!(common_mime([].into_iter()), None);
     }
 
     #[test]
