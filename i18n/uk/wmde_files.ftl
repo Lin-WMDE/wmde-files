@@ -391,7 +391,7 @@ removed-from-recents =
         [few] елементи
        *[other] елементів
     } з { recents }
-empty-trash-title = Спорожити смітник?
+empty-trash-title = Спорожнити смітник?
 type-to-search-select = Вибирає перший відповідний файл або теку
 pasted-image = Вставлене зображення
 pasted-text = Вставлений текст
@@ -422,9 +422,9 @@ mixed = Змішано
 checksum = контрольна сума { $kind }
 calculate = Вирахувати
 error = Помилка
-sidebar-label = Назва бічної панелі
+sidebar-label = Назва в бічній панелі
 search-application = Пошук за назвою застосунку
-change-sidebar-label = Змінити назву бічної панелі
+change-sidebar-label = Змінити назву в бічній панелі
 
 # WMDE additions (Win11-style chrome)
 search = Пошук
