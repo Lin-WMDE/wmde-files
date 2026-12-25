@@ -326,7 +326,11 @@ impl<M: Send + 'static> Dialog<M> {
                 on_result: Box::new(on_result),
             },
             Task::batch([
-                window_command.map(|_id| cosmic::action::none()),
+                window_command.map(move |_id| {
+                    cosmic::action::app(mapper(DialogMessage(cosmic::action::app(
+                        Message::WindowOpened,
+                    ))))
+                }),
                 cosmic_command
                     .map(DialogMessage)
                     .map(move |message| cosmic::action::app(mapper(message))),
@@ -509,6 +513,8 @@ enum Message {
     SearchClear,
     SearchInput(String),
     Surface(cosmic::surface::Action<Message>),
+    /// WMDE: the window of the dialog is there and can be given the keyboard.
+    WindowOpened,
     #[allow(clippy::enum_variant_names)]
     TabMessage(tab::Message),
     TabRescan(Location, Option<Box<Item>>, Vec<Item>, Option<Vec<PathBuf>>),
@@ -589,6 +595,9 @@ struct App {
     filters: Vec<DialogFilter>,
     filter_selected: Option<usize>,
     filename_id: widget::Id,
+    // WMDE: the name was typed into since the folder was opened. The end of a scan does not
+    // select it then: the next letter would replace what is typed.
+    filename_typed: bool,
     // WMDE: the name or path in the file name box of the open dialog. The kind has nowhere to
     // keep it: DialogKind::OpenFile carries no data, and changing it breaks the portal API.
     wmde_open_name: String,
@@ -1339,6 +1348,26 @@ impl App {
         self.activate_nav_model_location(&self.tab.location.clone());
     }
 
+    /// Gives the keyboard to the search, when there is one, or to the name of the file.
+    ///
+    /// WMDE: asked for both when the window opens and when a scan ends, as either can come
+    /// first. Focus that comes before the window is lost, and letters typed with nothing in
+    /// focus start a search.
+    fn focus_input(&self) -> Task<Message> {
+        if self.search_get().is_some() {
+            return widget::text_input::focus(self.search_id.clone());
+        }
+        if let DialogKind::SaveFile { filename } = &self.flags.kind
+            && !self.filename_typed
+        {
+            return Task::batch([
+                widget::text_input::focus(self.filename_id.clone()),
+                widget::text_input::select_until_last(self.filename_id.clone(), filename, '.'),
+            ]);
+        }
+        widget::text_input::focus(self.filename_id.clone())
+    }
+
     fn update_title(&mut self) -> Task<Message> {
         self.set_header_title(self.title.clone());
         self.set_window_title(self.title.clone(), self.flags.window_id)
@@ -1465,6 +1494,7 @@ impl Application for App {
             filters: Vec::new(),
             filter_selected: None,
             filename_id: widget::Id::new("Dialog Filename"),
+            filename_typed: false,
             wmde_open_name: String::new(),
             modifiers: Modifiers::empty(),
             mounter_items,
@@ -1855,6 +1885,7 @@ impl Application for App {
             }
             Message::Escape => return self.on_escape(),
             Message::Filename(new_filename) => {
+                self.filename_typed = true;
                 // Select based on filename
                 self.tab.select_name(&new_filename);
 
@@ -2221,6 +2252,7 @@ impl Application for App {
                             commands.push(self.update(Message::from(action.message())));
                         }
                         tab::Command::ChangeLocation(_tab_title, _tab_path, selection_paths) => {
+                            self.filename_typed = false;
                             commands.push(Task::batch([
                                 self.update_watcher(),
                                 self.rescan_tab(selection_paths),
@@ -2343,20 +2375,7 @@ impl Application for App {
                     }
 
                     // Reset focus on location change
-                    if self.search_get().is_some() {
-                        return widget::text_input::focus(self.search_id.clone());
-                    }
-                    if let DialogKind::SaveFile { filename } = &self.flags.kind {
-                        return Task::batch([
-                            widget::text_input::focus(self.filename_id.clone()),
-                            widget::text_input::select_until_last(
-                                self.filename_id.clone(),
-                                filename,
-                                '.',
-                            ),
-                        ]);
-                    }
-                    return widget::text_input::focus(self.filename_id.clone());
+                    return self.focus_input();
                 }
             }
             Message::TabView(view) => {
@@ -2419,6 +2438,9 @@ impl Application for App {
                 return self.with_dialog_config(|config| {
                     config.show_hidden = !config.show_hidden;
                 });
+            }
+            Message::WindowOpened => {
+                return self.focus_input();
             }
             Message::ZoomDefault => {
                 return self.with_dialog_config(|config| {
