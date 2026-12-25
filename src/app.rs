@@ -3710,7 +3710,7 @@ impl Application for App {
                 (fl!("repository"), "https://github.com/Lin-WMDE/wmde-files"),
                 (
                     fl!("support"),
-                    "https://github.com/Lin-WMDE/wmde-files/issues",
+                    "https://github.com/Lin-WMDE/wmde-desktop/issues",
                 ),
             ]);
 

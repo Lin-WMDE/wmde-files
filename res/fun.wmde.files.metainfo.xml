@@ -8,7 +8,7 @@
   <!-- Forked from pop-os/cosmic-files; originally created by System76 (jeremy@system76.com) -->
   <update_contact>jeremy@system76.com</update_contact>
   <url type="homepage">https://wmde.fun</url>
-  <url type="bugtracker">https://github.com/Lin-WMDE/wmde-files</url>
+  <url type="bugtracker">https://github.com/Lin-WMDE/wmde-desktop/issues</url>
   <name>Files</name>
   <summary>File manager for the WMDE desktop</summary>
   <description>
