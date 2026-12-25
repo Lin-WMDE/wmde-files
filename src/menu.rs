@@ -742,8 +742,6 @@ pub fn menu_bar<'a>(
                         ),
                         menu::Item::Divider,
                         menu::Item::Button(fl!("menu-settings"), None, Action::Settings),
-                        menu::Item::Divider,
-                        menu::Item::Button(fl!("menu-about"), None, Action::About),
                     ],
                 ),
                 (
@@ -780,6 +778,15 @@ pub fn menu_bar<'a>(
                             false,
                         ),
                         //TODO: sort by type
+                    ],
+                ),
+                (
+                    fl!("menu-help"),
+                    vec![
+                        menu::Item::Button(fl!("repository"), None, Action::Repository),
+                        menu::Item::Button(fl!("report-problem"), None, Action::ReportProblem),
+                        menu::Item::Divider,
+                        menu::Item::Button(fl!("about"), None, Action::About),
                     ],
                 ),
             ],

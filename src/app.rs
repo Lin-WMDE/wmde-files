@@ -126,6 +126,10 @@ const OPERATIONS_WINDOW: WindowType = WindowType::Template(Template::Progress {
 /// single small file finishes well inside this, and the window never appears.
 const OPERATIONS_WINDOW_DELAY: Duration = Duration::from_millis(500);
 
+const REPOSITORY_URL: &str = "https://github.com/Lin-WMDE/wmde-files";
+/// WMDE: problems of every program of the desktop are reported in one place.
+const ISSUES_URL: &str = "https://github.com/Lin-WMDE/wmde-desktop/issues";
+
 /// Scrollable body of a framed secondary window. The frame paints the background.
 fn window_body<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     widget::container(widget::scrollable(content.into()))
@@ -232,6 +236,10 @@ pub enum Action {
     Reload,
     RemoveFromRecents,
     Rename,
+    /// WMDE: the "Help" menu.
+    ReportProblem,
+    /// WMDE: the "Help" menu.
+    Repository,
     RestoreFromTrash,
     SearchActivate,
     SelectFirst,
@@ -257,7 +265,7 @@ pub enum Action {
 }
 
 impl Action {
-    const fn message(&self, entity_opt: Option<Entity>) -> Message {
+    fn message(&self, entity_opt: Option<Entity>) -> Message {
         match self {
             Self::About => Message::OpenAbout,
             Self::AddNetworkDrive => Message::TabMessage(entity_opt, tab::Message::AddNetworkDrive),
@@ -312,6 +320,8 @@ impl Action {
             Self::Reload => Message::TabMessage(entity_opt, tab::Message::Reload),
             Self::RemoveFromRecents => Message::RemoveFromRecents(entity_opt),
             Self::Rename => Message::Rename(entity_opt),
+            Self::ReportProblem => Message::LaunchUrl(ISSUES_URL.to_string()),
+            Self::Repository => Message::LaunchUrl(REPOSITORY_URL.to_string()),
             Self::RestoreFromTrash => Message::RestoreFromTrash(entity_opt),
             Self::SearchActivate => Message::SearchActivate,
             Self::SelectAll => Message::TabMessage(entity_opt, tab::Message::SelectAll),
@@ -3707,11 +3717,8 @@ impl Application for App {
             .license_url("https://spdx.org/licenses/GPL-3.0-only")
             .developers([("System76", "info@system76.com")])
             .links([
-                (fl!("repository"), "https://github.com/Lin-WMDE/wmde-files"),
-                (
-                    fl!("support"),
-                    "https://github.com/Lin-WMDE/wmde-desktop/issues",
-                ),
+                (fl!("repository"), REPOSITORY_URL),
+                (fl!("support"), ISSUES_URL),
             ]);
 
         if matches!(flags.mode, Mode::Desktop) {

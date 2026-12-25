@@ -207,8 +207,7 @@ list-view = Таблиця
 show-hidden-files = Показати приховані файли
 list-directories-first = Теки спочатку
 menu-settings = Налаштування...
-menu-about = Про Файли...
-repository = Сховище
+repository = Репозиторій
 support = Підтримка
 remove = Вилучити
 cancelled = Скасовані
@@ -497,3 +496,8 @@ properties-deleted = Видалено
 properties-read-only = Лише читання
 properties-hidden = Прихований
 properties-hidden-rename = Назва зміниться на «{ $name }»
+
+## WMDE: the Help menu
+menu-help = Довідка
+report-problem = Повідомити про помилку
+about = Про програму

@@ -417,7 +417,6 @@ list-view = Details
 show-hidden-files = Show hidden files
 list-directories-first = List directories first
 menu-settings = Settings...
-menu-about = About Files...
 
 ## Sort
 sort = Sort
@@ -493,3 +492,8 @@ properties-deleted = Deleted
 properties-read-only = Read-only
 properties-hidden = Hidden
 properties-hidden-rename = The name will change to "{ $name }"
+
+## WMDE: the Help menu
+menu-help = Help
+report-problem = Report a problem
+about = About
