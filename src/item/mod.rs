@@ -550,6 +550,12 @@ impl Item {
         self.location_opt.as_ref()?.path_opt()
     }
 
+    /// WMDE: whether the list shows the item. One it does not show must not stay selected:
+    /// Delete would take a file nobody sees.
+    pub(crate) fn shown(&self, show_hidden: bool) -> bool {
+        show_hidden || !self.hidden
+    }
+
     pub fn file_metadata(&self) -> Option<Metadata> {
         match &self.metadata {
             ItemMetadata::Path { metadata, .. } => Some(metadata.clone()),

@@ -830,6 +830,7 @@ impl Tab {
         for item in &mut items {
             item.state.selected = false;
             if let Some(location) = &item.location_opt
+                && item.shown(self.config.show_hidden)
                 && selected.contains(location)
             {
                 item.state.selected = true;
@@ -1050,6 +1051,7 @@ impl Tab {
             for (i, item) in items.iter_mut().enumerate() {
                 item.state.selected = false;
                 if let Some(path) = item.path_opt()
+                    && item.shown(self.config.show_hidden)
                     && paths.contains(path)
                 {
                     item.state.selected = true;
@@ -1527,6 +1529,7 @@ impl Tab {
                 if let Some(ref mut items) = self.items_opt {
                     for item in items.iter_mut() {
                         item.state.highlighted = false;
+                        item.state.selected &= item.shown(self.config.show_hidden);
                     }
                 }
             }
@@ -5722,6 +5725,50 @@ mod tests {
             matches!(thumb, ItemThumbnail::NotImage),
             "empty text file should produce NotImage (no read)"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_item_that_became_hidden_is_not_selected() -> io::Result<()> {
+        fn names(tab: &Tab) -> Vec<&str> {
+            tab.items_opt()
+                .into_iter()
+                .flatten()
+                .filter(|item| item.state.selected)
+                .map(|item| item.name.as_str())
+                .collect()
+        }
+
+        let dir = TempDir::new()?;
+        let (shown, hidden) = (dir.path().join("shown"), dir.path().join(".hidden"));
+        fs::write(&shown, "")?;
+        fs::write(&hidden, "")?;
+        let mut tab = Tab::new(
+            Location::Path(dir.path().into()),
+            TabConfig::default(),
+            ThumbCfg::default(),
+            None,
+            widget::Id::unique(),
+            None,
+        );
+        let scan = || scan_path(&dir.path().into(), IconSizes::default());
+        let both = || vec![shown.clone(), hidden.clone()];
+        let showing = TabConfig {
+            show_hidden: true,
+            ..TabConfig::default()
+        };
+
+        tab.set_items(scan());
+        tab.select_paths(both());
+        assert_eq!(names(&tab), ["shown"]);
+
+        tab.update(Message::Config(showing), Modifiers::empty());
+        tab.select_paths(both());
+        tab.set_items(scan());
+        assert_eq!(names(&tab).len(), 2);
+
+        tab.update(Message::Config(TabConfig::default()), Modifiers::empty());
+        assert_eq!(names(&tab), ["shown"]);
         Ok(())
     }
 
