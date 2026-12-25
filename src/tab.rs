@@ -284,6 +284,9 @@ pub fn wmde_input_style() -> theme::TextInput {
     fn like_address(theme: &cosmic::Theme, mut a: Appearance) -> Appearance {
         a.border_radius = [2.0_f32; 4].into();
         a.border_width = 1.0;
+        // The focused frame of the toolkit is drawn 2px outside the field, which makes the
+        // field in focus higher than the address field next to it.
+        a.border_offset = None;
         a.border_color = crate::app::wmde_field_border(theme);
         a.background = crate::app::wmde_surface(theme).into();
         a
@@ -3035,6 +3038,8 @@ impl Tab {
                         })
                         .on_submit(|_| Message::EditLocationSubmit)
                         .style(wmde_input_style())
+                        // WMDE: a line of 12 and this make 32, the height of the crumbs.
+                        .padding([10, space_xxs])
                         .line_height(1.0),
                 );
             } else if let Some(resolved_location) = edit_location.resolve()
@@ -3052,6 +3057,8 @@ impl Tab {
                         .on_tab(Message::EditLocationTab)
                         .on_unfocus(Message::EditLocation(None))
                         .style(wmde_input_style())
+                        // WMDE: a line of 12 and this make 32, the height of the crumbs.
+                        .padding([10, space_xxs])
                         .line_height(1.0),
                 );
             }
