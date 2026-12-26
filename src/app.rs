@@ -6768,6 +6768,11 @@ impl Application for App {
                                     PreviewKind::Custom(PreviewItem(Box::new(item))),
                                 );
                                 self.set_show_context(true);
+                                // The key and the menu item toggle this, so it has to say
+                                // that the details are open.
+                                return cosmic::task::message(cosmic::action::app(
+                                    Message::SetShowDetails(true),
+                                ));
                             }
                             Err(err) => {
                                 log::warn!(
