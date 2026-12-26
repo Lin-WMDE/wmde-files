@@ -20,14 +20,28 @@ pub struct LocalDisk {
     pub mount_point: PathBuf,
 }
 
-/// One line of /proc/self/mountinfo, the fields used here.
+/// One line of /proc/self/mountinfo, the fields used here and in `item::tree_totals`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Mount {
+pub(crate) struct Mount {
     /// The directory of the filesystem mounted here: `/` for the whole filesystem, a
     /// subdirectory for a bind mount or a btrfs subvolume.
     root: PathBuf,
-    mount_point: PathBuf,
+    pub(crate) mount_point: PathBuf,
+    pub(crate) fs_type: String,
     source: PathBuf,
+}
+
+#[cfg(test)]
+impl Mount {
+    /// A whole filesystem of the type `fs_type` mounted at `mount_point`.
+    pub(crate) fn at(mount_point: PathBuf, fs_type: &str) -> Self {
+        Self {
+            root: PathBuf::from("/"),
+            mount_point,
+            fs_type: fs_type.to_string(),
+            source: PathBuf::from("none"),
+        }
+    }
 }
 
 /// Mount points of the system itself and everything under them: boot partitions, runtime and
@@ -49,16 +63,20 @@ const SERVICE_MOUNT_POINTS: &[&str] = &[
 /// snaps), compressed RAM and RAM disks.
 const SERVICE_DEVICES: &[&str] = &["/dev/loop", "/dev/zram", "/dev/ram"];
 
+/// Everything mounted now, in the order it was mounted. Empty when the table cannot be read.
+pub(crate) fn mounts() -> Vec<Mount> {
+    match std::fs::read("/proc/self/mountinfo") {
+        Ok(mountinfo) => parse_mountinfo(&mountinfo),
+        Err(err) => {
+            log::warn!("failed to read /proc/self/mountinfo: {err}");
+            Vec::new()
+        }
+    }
+}
+
 /// The fixed local disks mounted now, sorted by mount point. `shown` are the mount points the
 /// mounters already list; they are left to them.
 pub fn scan(shown: &HashSet<PathBuf>) -> Vec<LocalDisk> {
-    let mountinfo = match std::fs::read("/proc/self/mountinfo") {
-        Ok(mountinfo) => mountinfo,
-        Err(err) => {
-            log::warn!("failed to read /proc/self/mountinfo: {err}");
-            return Vec::new();
-        }
-    };
     let mut skip = shown.clone();
     match std::fs::read("/etc/fstab") {
         Ok(fstab) => skip.extend(fstab_gvfs_marked(&fstab)),
@@ -66,7 +84,7 @@ pub fn scan(shown: &HashSet<PathBuf>) -> Vec<LocalDisk> {
         Err(err) => log::warn!("failed to read /etc/fstab: {err}"),
     }
     let labels = labels();
-    let mut disks: Vec<LocalDisk> = select(&parse_mountinfo(&mountinfo), block_device, &skip)
+    let mut disks: Vec<LocalDisk> = select(&mounts(), block_device, &skip)
         .into_iter()
         .map(|(mount_point, device)| LocalDisk {
             name: labels.get(&device).cloned().unwrap_or_else(|| {
@@ -179,11 +197,12 @@ fn parse_mountinfo(text: &[u8]) -> Vec<Mount> {
             let root = left.nth(3)?;
             let mount_point = left.next()?;
             let mut right = line[separator + 3..].split(|&byte| byte == b' ');
-            let _fstype = right.next()?;
+            let fs_type = right.next()?;
             let source = right.next()?;
             Some(Mount {
                 root: unescape_octal(root),
                 mount_point: unescape_octal(mount_point),
+                fs_type: String::from_utf8_lossy(fs_type).into_owned(),
                 source: unescape_octal(source),
             })
         })
