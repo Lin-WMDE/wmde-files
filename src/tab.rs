@@ -797,6 +797,11 @@ pub fn dir_size_subscription(item: &Item) -> Option<Subscription<(PathBuf, DirSi
                             );
                             DirSize::Directory(totals.size)
                         }
+                        // The item is gone. One read in its place has the same path and would
+                        // take this for its own failure.
+                        Err(_) if controller.is_cancelled() => {
+                            return std::future::pending().await;
+                        }
                         Err(err) => {
                             log::warn!(
                                 "failed to calculate directory size of {}: {}",
@@ -5219,6 +5224,7 @@ pub fn text_editor_class(
 mod tests {
     use std::hash::Hasher as _;
     use std::path::PathBuf;
+    use std::time::Duration;
     use std::{fs, io};
 
     use cosmic::iced::advanced::subscription::{self, Recipe, into_recipes};
@@ -5267,6 +5273,19 @@ mod tests {
         assert!(matches!(dir_size, DirSize::Directory(5000)), "{dir_size:?}");
         item.dir_size = dir_size;
         assert!(dir_size_subscription(&item).is_none());
+        Ok(())
+    }
+
+    #[test(tokio::test)]
+    async fn a_count_ends_silently_with_its_item() -> io::Result<()> {
+        let dir = TempDir::new()?;
+        let item = item_from_path(dir.path(), IconSizes::default()).expect("a readable folder");
+        let mut sizes = dir_size_recipe(&item).1.stream(stream::pending().boxed());
+
+        drop(item);
+
+        let next = tokio::time::timeout(Duration::from_millis(100), sizes.next()).await;
+        assert!(next.is_err(), "{next:?}");
         Ok(())
     }
 
