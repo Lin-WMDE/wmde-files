@@ -65,7 +65,7 @@ use crate::config::{
     TimeConfig, TypeToSearch,
 };
 use crate::dialog::{Dialog, DialogKind, DialogMessage, DialogResult, DialogSettings};
-use crate::item::{FsKind, Item, ItemMetadata, folder_icon_symbolic, item_from_path};
+use crate::item::{DirSize, FsKind, Item, ItemMetadata, folder_icon_symbolic, item_from_path};
 use crate::key_bind::key_binds;
 use crate::localize::LANGUAGE_SORTER;
 use crate::location::{Location, SearchLocation};
@@ -517,6 +517,8 @@ pub enum Message {
     PendingTick,
     PermanentlyDelete(Option<Entity>),
     Preview(Option<Entity>),
+    /// Size of the folder in the details drawer when it is not an item of a tab.
+    PreviewDirSize(PathBuf, DirSize),
     /// WMDE: open the properties window of what is selected.
     Properties(Option<Entity>),
     /// WMDE: something happened in a properties window.
@@ -5684,6 +5686,14 @@ impl Application for App {
                     }
                 }
             }
+            Message::PreviewDirSize(path, dir_size) => {
+                if let ContextPage::Preview(_, PreviewKind::Custom(PreviewItem(item))) =
+                    &mut self.context_page
+                    && item.path_opt() == Some(&path)
+                {
+                    item.dir_size = dir_size;
+                }
+            }
             Message::Properties(entity_opt) => return self.open_properties(entity_opt),
             Message::PropertiesWindow(id, message) => return self.update_properties(id, message),
             Message::RemoveFromRecents(entity_opt) => {
@@ -8431,6 +8441,17 @@ impl Application for App {
                     ));
                 }
             }
+        }
+
+        // A folder shown by itself, such as one from the sidebar, is in no tab, so no tab counts
+        // its size.
+        if self.core.window.show_context
+            && let ContextPage::Preview(_, PreviewKind::Custom(PreviewItem(item))) =
+                &self.context_page
+        {
+            subscriptions.extend(tab::dir_size_subscription(item).map(|subscription| {
+                subscription.map(|(path, dir_size)| Message::PreviewDirSize(path, dir_size))
+            }));
         }
 
         let mut selected_previews = Vec::new();

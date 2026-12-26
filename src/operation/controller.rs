@@ -156,6 +156,12 @@ impl Controller {
         }
     }
 
+    /// Tells one operation from another: the same for all clones of a controller. Not reused
+    /// while any of them lives.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
     pub fn state(&self) -> ControllerState {
         ControllerState::try_from(self.inner.state.load(atomic::Ordering::Relaxed))
             .unwrap_or(ControllerState::Failed)

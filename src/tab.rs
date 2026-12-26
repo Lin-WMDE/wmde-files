@@ -753,6 +753,75 @@ fn network_uri_segments(uri: &str) -> Vec<(String, String)> {
     segments
 }
 
+/// Counts the size of the folder `item`, if it is not known yet. The count stops as soon as the
+/// subscription is gone.
+pub fn dir_size_subscription(item: &Item) -> Option<Subscription<(PathBuf, DirSize)>> {
+    struct Wrapper {
+        path: PathBuf,
+        controller: Controller,
+    }
+    impl Hash for Wrapper {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.path.hash(state);
+            // The item may be read anew during the count. That drops the old one and cancels
+            // its count, so the new one needs a count of its own.
+            self.controller.id().hash(state);
+        }
+    }
+
+    // Item must have a path
+    let path = item.path_opt()?.clone();
+    // Item must be calculating directory size
+    let DirSize::Calculating(controller) = &item.dir_size else {
+        return None;
+    };
+    Some(Subscription::run_with(
+        Wrapper {
+            path,
+            controller: controller.clone(),
+        },
+        |Wrapper { path, controller }| {
+            let path = path.clone();
+            let controller = controller.clone();
+            stream::channel(
+                1,
+                |mut output: futures::channel::mpsc::Sender<_>| async move {
+                    let start = Instant::now();
+                    let roots = std::slice::from_ref(&path);
+                    let dir_size = match tree_totals(roots, &controller, |_| {}).await {
+                        Ok(totals) => {
+                            log::debug!(
+                                "calculated directory size of {} in {:?}",
+                                path.display(),
+                                start.elapsed()
+                            );
+                            DirSize::Directory(totals.size)
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "failed to calculate directory size of {}: {}",
+                                path.display(),
+                                err
+                            );
+                            DirSize::Error(err.to_string())
+                        }
+                    };
+
+                    if let Err(err) = output.send((path.clone(), dir_size)).await {
+                        log::warn!(
+                            "failed to send directory size for {}: {}",
+                            path.display(),
+                            err
+                        );
+                    }
+
+                    std::future::pending().await
+                },
+            )
+        },
+    ))
+}
+
 impl Tab {
     pub fn new(
         location: Location,
@@ -4873,73 +4942,12 @@ impl Tab {
                 {
                     selected_items.push(p)
                 }
-                for item in selected_items {
-                    // Item must have a path
-                    if let Some(path) = item.path_opt().cloned() {
-                        // Item must be calculating directory size
-                        if let DirSize::Calculating(controller) = &item.dir_size {
-                            struct Wrapper {
-                                path: PathBuf,
-                                controller: Controller,
-                            }
-                            impl Hash for Wrapper {
-                                fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-                                    self.path.hash(state);
-                                }
-                            }
-                            subscriptions.push(Subscription::run_with(
-                                Wrapper { path: path.clone(), controller: controller.clone() },
-                                |Wrapper { path, controller }| {
-                                    let path = path.clone();
-                                    let controller = controller.clone();
-                                    stream::channel(1, |mut output: futures::channel::mpsc::Sender<_>| async move {
-                                        let message = {
-                                            let start = Instant::now();
-                                            let roots = std::slice::from_ref(&path);
-                                            match tree_totals(roots, &controller, |_| {}).await {
-                                                Ok(totals) => {
-                                                    log::debug!(
-                                                        "calculated directory size of {} in {:?}",
-                                                        path.display(),
-                                                        start.elapsed()
-                                                    );
-                                                    Message::DirectorySize(
-                                                        path.clone(),
-                                                        DirSize::Directory(totals.size),
-                                                    )
-                                                }
-                                                Err(err) => {
-                                                    log::warn!(
-                                                        "failed to calculate directory size of {}: {}",
-                                                        path.display(),
-                                                        err
-                                                    );
-                                                    Message::DirectorySize(
-                                                        path.clone(),
-                                                        DirSize::Error(err.to_string()),
-                                                    )
-                                                }
-                                            }
-                                        };
-
-                                        match output.send(message).await {
-                                            Ok(()) => {}
-                                            Err(err) => {
-                                                log::warn!(
-                                                    "failed to send directory size for {}: {}",
-                                                    path.display(),
-                                                    err
-                                                );
-                                            }
-                                        }
-
-                                        std::future::pending().await
-                                    })
-                                }
-                            ));
-                        }
-                    }
-                }
+                subscriptions.extend(selected_items.into_iter().filter_map(|item| {
+                    Some(
+                        dir_size_subscription(item)?
+                            .map(|(path, dir_size)| Message::DirectorySize(path, dir_size)),
+                    )
+                }));
             }
         }
 
@@ -5209,9 +5217,12 @@ pub fn text_editor_class(
 
 #[cfg(test)]
 mod tests {
+    use std::hash::Hasher as _;
     use std::path::PathBuf;
     use std::{fs, io};
 
+    use cosmic::iced::advanced::subscription::{self, Recipe, into_recipes};
+    use cosmic::iced::futures::{StreamExt, stream};
     use cosmic::iced::mouse::ScrollDelta;
     use cosmic::iced::runtime::keyboard::Modifiers;
     use cosmic::widget;
@@ -5221,15 +5232,54 @@ mod tests {
     use test_log::test;
 
     use super::{
-        ItemMetadata, ItemThumbnail, Location, Message, Tab, common_mime,
-        respond_to_scroll_direction,
+        DirSize, Item, ItemMetadata, ItemThumbnail, Location, Message, Tab, common_mime,
+        dir_size_subscription, respond_to_scroll_direction,
     };
     use crate::app::test_utils::{
         NAME_LEN, NUM_DIRS, NUM_FILES, NUM_HIDDEN, NUM_NESTED, assert_eq_tab_path, empty_fs,
         eq_path_item, filter_dirs, read_dir_sorted, simple_fs, tab_click_new,
     };
     use crate::config::{IconSizes, TabConfig, ThumbCfg};
+    use crate::item::item_from_path;
     use crate::scan::scan_path;
+
+    /// The only count `item` asks for, with what tells it from the other ones.
+    fn dir_size_recipe(item: &Item) -> (u64, Box<dyn Recipe<Output = (PathBuf, DirSize)>>) {
+        let subscription = dir_size_subscription(item).expect("the size is not known yet");
+        let recipe = into_recipes(subscription).pop().expect("one count");
+        let mut hasher = subscription::Hasher::default();
+        recipe.hash(&mut hasher);
+        (hasher.finish(), recipe)
+    }
+
+    #[test(tokio::test)]
+    async fn a_folder_is_counted_once() -> io::Result<()> {
+        let dir = TempDir::new()?;
+        fs::create_dir(dir.path().join("nested"))?;
+        fs::write(dir.path().join("nested/file"), [1; 5000])?;
+        let mut item = item_from_path(dir.path(), IconSizes::default()).expect("a readable folder");
+
+        let (_, recipe) = dir_size_recipe(&item);
+        let mut sizes = recipe.stream(stream::pending().boxed());
+        let (path, dir_size) = sizes.next().await.expect("a size");
+
+        assert_eq!(path, dir.path());
+        assert!(matches!(dir_size, DirSize::Directory(5000)), "{dir_size:?}");
+        item.dir_size = dir_size;
+        assert!(dir_size_subscription(&item).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_read_anew_gets_its_own_count() -> io::Result<()> {
+        let dir = TempDir::new()?;
+        let read = || item_from_path(dir.path(), IconSizes::default()).expect("a readable folder");
+        let (first, second) = (read(), read());
+
+        assert_eq!(dir_size_recipe(&first).0, dir_size_recipe(&first.clone()).0);
+        assert_ne!(dir_size_recipe(&first).0, dir_size_recipe(&second).0);
+        Ok(())
+    }
 
     // Boilerplate for tab tests. Checks if simulated clicks selected items.
     fn tab_selects_item(
